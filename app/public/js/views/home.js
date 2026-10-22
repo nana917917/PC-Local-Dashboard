@@ -29,10 +29,11 @@ export function createHomeView(state, helpers) {
     const unit = config.displayUnit || 'kwh';
 
     byId('homeRangeLabel').textContent = `${data.label}（${granularityLabel(data.granularity)}）`;
-    byId('homeSubheading').textContent = `${data.label}の集計です。期間を変えると、料金・グラフ・比較がすべて切り替わります。`;
+    byId('homeSubheading').textContent = `${data.label} · 電力・料金は推定値`;
 
     const isFresh = current.watts != null && current.reason === 'fresh';
-    byId('currentWatts').innerHTML = current.watts == null ? '--<small>W</small>' : `${watts(current.watts)}<small>W</small>`;
+    // 古い記録や時間平均は「現在値」ではないため、大きな現在値欄には出さない。
+    byId('currentWatts').innerHTML = !isFresh ? '--<small>W</small>' : `${watts(current.watts)}<small>W</small>`;
     if (current.watts == null) {
       byId('currentDetail').textContent = '現在値は取得できていません';
     } else if (isFresh) {
@@ -42,7 +43,7 @@ export function createHomeView(state, helpers) {
     } else {
       byId('currentDetail').textContent = `古い記録（最終 ${dateTime(current.timestamp)}）`;
     }
-    byId('currentHourlyCost').textContent = current.watts == null
+    byId('currentHourlyCost').textContent = !isFresh
       ? '1時間続けた場合: --'
       : `1時間続けた場合: 約${yen(current.watts / 1000 * (config.electricityRate || 0))}`;
 
@@ -160,9 +161,24 @@ export function createHomeView(state, helpers) {
       : '直近の記録がありません。WattSealが動作しているか「PC状態」タブで確認できます。';
   }
 
+  function renderSystem(data) {
+    const cpu = data?.cpu?.usagePercent;
+    const gpu = data?.gpu?.usagePercent;
+    const ram = data?.ram;
+    byId('homeCpu').textContent = Number.isFinite(cpu) ? `${Math.round(cpu)}%` : '計測中…';
+    byId('homeGpu').textContent = Number.isFinite(gpu) ? `${Math.round(gpu)}%` : '未取得';
+    byId('homeMemory').textContent = ram?.totalBytes
+      ? `${(ram.usedBytes / 1024 ** 3).toFixed(1)} / ${(ram.totalBytes / 1024 ** 3).toFixed(1)} GB`
+      : '未取得';
+    byId('homeSensorsUpdated').textContent = data?.generatedAt
+      ? `PC状態 ${dateTime(data.generatedAt, { timeOnly: true })} 取得`
+      : 'PC状態の取得待ち';
+  }
+
   return {
     renderSummary,
     renderRealtime,
+    renderSystem,
     renderLoading,
     hideLiveTooltip: () => byId('liveTooltip').classList.add('hidden'),
   };

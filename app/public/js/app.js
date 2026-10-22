@@ -149,8 +149,10 @@ async function loadSessions() {
 }
 
 async function loadSystem() {
+  if (document.hidden) return;
   try {
     await systemView.load();
+    homeView.renderSystem(state.system);
   } catch (error) {
     byId('systemUpdated').textContent = `PC状態を取得できませんでした: ${error.message}`;
   }
@@ -159,7 +161,10 @@ async function loadSystem() {
 // ---------------------------------------------------------------- views
 
 function selectView(view) {
+  if (!['home', 'history', 'sessions', 'system', 'storage'].includes(view)) view = 'home';
   state.view = view;
+  document.body.dataset.view = view;
+  try { localStorage.setItem('pc-dashboard-view', view); } catch (_) {}
   for (const button of document.querySelectorAll('[data-view]')) {
     const active = button.dataset.view === view;
     button.classList.toggle('active', active);
@@ -177,6 +182,7 @@ function selectView(view) {
   if (view === 'home') { loadSummary(); loadRealtime(); }
   if (view === 'history') { loadSummary(); loadHistory(); }
   if (view === 'sessions') loadSessions();
+  if (view === 'home') { loadSystem(); state.timers.system = setInterval(loadSystem, 15000); }
   if (view === 'system') { loadSystem(); state.timers.system = setInterval(loadSystem, 5000); }
   if (view === 'storage') {
     storageView.open();
@@ -300,6 +306,7 @@ document.addEventListener('visibilitychange', () => {
   if (state.view === 'home') { loadSummary(); loadRealtime(); }
   if (state.view === 'history') loadHistory();
   if (state.view === 'system') loadSystem();
+  if (state.view === 'home') loadSystem();
 });
 
 function exportParams() {
@@ -329,7 +336,9 @@ async function start() {
     helpers.setStatus(`サーバーに接続できませんでした: ${error.message}`, 'error');
   }
 
-  selectView('home');
+  let initialView = 'home';
+  try { initialView = localStorage.getItem('pc-dashboard-view') || 'home'; } catch (_) {}
+  selectView(initialView);
   selectRange(state.range);
   homeView.renderLoading();
   await loadSummary();

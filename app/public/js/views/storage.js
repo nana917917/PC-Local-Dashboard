@@ -6,18 +6,25 @@ import { bytes, dateTime } from '../format.js';
 const byId = (id) => document.getElementById(id);
 
 export function createStorageView(state) {
+  window.addEventListener('message', (event) => {
+    const frame = byId('storageFrame');
+    if (event.source !== frame.contentWindow || !frame.src) return;
+    if (event.origin !== new URL(frame.src).origin || event.data?.type !== 'storage-height') return;
+    const height = Number(event.data.height);
+    if (Number.isFinite(height) && height > 0) frame.style.height = `${Math.min(24000, Math.max(600, height + 8))}px`;
+  });
   async function loadStatus() {
     try {
       const status = await getJson('/api/storage-status');
       const scanning = status.scanState === 'scanning' || status.scanning;
-      byId('storageState').textContent = scanning ? 'スキャン中' : status.running ? '画面を表示中' : '停止中';
-      byId('storageStateDetail').textContent = status.running
-        ? 'タブを開いている間だけ動作します'
-        : '容量タブを開くと自動で起動します（常駐しません）';
+      byId('storageState').textContent = scanning ? 'スキャン中' : status.running ? '準備完了' : '待機中';
+      byId('storageStateDetail').textContent = scanning
+        ? `${status.scannedFolders || 0}フォルダ / ${bytes(status.scannedBytes || 0)}`
+        : status.running ? 'ドライブを選んでスキャンできます' : '容量タブを開くと起動します';
       byId('storageLastScan').textContent = status.lastScanAt ? dateTime(status.lastScanAt) : '--';
-      byId('storageLastScanDetail').textContent = status.rootPath ? `対象: ${status.rootPath}` : 'まだスキャンしていません';
-      byId('storageCacheSize').textContent = status.lastScanBytes ? bytes(status.lastScanBytes) : '--';
-      byId('storageCacheDetail').textContent = '保存されたスキャン結果のサイズ';
+      byId('storageLastScanDetail').textContent = status.rootPath ? `対象 ${status.rootPath}` : 'まだスキャンしていません';
+      byId('storageCacheSize').textContent = status.lastScanBytes != null ? bytes(status.lastScanBytes) : '--';
+      byId('storageCacheDetail').textContent = status.skipped ? `読めなかった項目 ${status.skipped}` : '前回スキャンで確認できた合計';
       byId('storageDiff').textContent = '比較は画面内で';
       byId('storageDiffDetail').textContent = '同じ場所を再スキャンすると差分が表示されます';
     } catch (error) {

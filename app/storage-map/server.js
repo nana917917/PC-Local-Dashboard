@@ -6,11 +6,13 @@ const fsp = require('node:fs/promises');
 const path = require('node:path');
 const os = require('node:os');
 const { execFile } = require('node:child_process');
+const { createResultStore } = require('./saved-results');
 
 const APP_DIR = __dirname;
 const PUBLIC_DIR = path.join(APP_DIR, 'public');
 const DATA_DIR = process.env.PC_STORAGE_DATA || path.join(APP_DIR, 'data');
 const RESULT_PATH = path.join(DATA_DIR, 'last-scan.json');
+const resultStore = createResultStore(DATA_DIR);
 const PID_PATH = path.join(APP_DIR, 'storage-map.pid');
 const POWER_DASHBOARD_PATH = path.resolve(APP_DIR, '..', 'dashboard.vbs');
 const HOST = process.env.PC_STORAGE_HOST || '127.0.0.1';
@@ -54,10 +56,7 @@ function loadLastResult() {
 }
 
 function saveLastResult(result) {
-  fs.mkdirSync(DATA_DIR, { recursive: true });
-  const temporary = `${RESULT_PATH}.tmp`;
-  fs.writeFileSync(temporary, JSON.stringify(result), 'utf8');
-  fs.renameSync(temporary, RESULT_PATH);
+  resultStore.save(result);
 }
 
 function buildComparison(previous, current) {
@@ -291,11 +290,11 @@ function startScan(rootPath) {
     status: 'scanning', startedAt: Date.now(), finishedAt: null, rootPath,
     scannedFiles: 0, scannedFolders: 0, scannedBytes: 0, skipped: 0, currentPath: rootPath, error: null,
   };
-  const previousResult = lastResult;
+  const previousResult = resultStore.load(rootPath);
   scanPath(rootPath).then((result) => {
     result.comparison = buildComparison(previousResult, result);
-    lastResult = result;
     saveLastResult(result);
+    lastResult = result;
     job.status = 'ready';
     job.finishedAt = result.finishedAt;
     job.rootPath = result.rootPath;
@@ -444,6 +443,9 @@ const server = http.createServer(async (req, res) => {
   lastActivity = Date.now();
   const url = new URL(req.url, `http://${HOST}:${PORT}`);
   try {
+    if (req.method === 'GET' && url.pathname === '/api/saved-scans') {
+      jsonResponse(res, 200, { scans: resultStore.list() }); return;
+    }
     if (req.method === 'GET' && url.pathname === '/api/drives') {
       jsonResponse(res, 200, { drives: await listDrives() }); return;
     }
@@ -461,12 +463,13 @@ const server = http.createServer(async (req, res) => {
       return;
     }
       if (req.method === 'GET' && url.pathname === '/api/result') {
+        const selected = url.searchParams.has('path') ? resultStore.load(url.searchParams.get('path')) : lastResult;
         // 結果がまだ無いのは異常ではなく初期状態なので、404ではなく200＋状態で返す
         // （ブラウザーのコンソールに不要なエラーを出さないため）
-        if (!lastResult) {
+        if (!selected) {
           jsonResponse(res, 200, { empty: true, message: '保存されたスキャン結果はまだありません。' });
         } else {
-          jsonResponse(res, 200, lastResult);
+          jsonResponse(res, 200, selected);
         }
         return;
       }
@@ -489,7 +492,8 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && url.pathname === '/api/open') {
       if (!sameOriginRequest(req)) throw Object.assign(new Error('許可されていない接続元です。'), { statusCode: 403 });
       const input = parseJson(await readBody(req));
-      if (!lastResult || !input.path || !isInside(lastResult.rootPath, input.path) || !fs.existsSync(input.path)) {
+      const source = input.rootPath ? resultStore.load(input.rootPath) : lastResult;
+      if (!source || !input.path || !isInside(source.rootPath, input.path) || !fs.existsSync(input.path)) {
         throw Object.assign(new Error('開けるのは現在のスキャン範囲内だけです。'), { statusCode: 400 });
       }
       if (process.platform === 'win32') execFile('explorer.exe', [input.path], { windowsHide: true }, () => {});
@@ -498,8 +502,8 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && url.pathname === '/api/clear') {
       if (!sameOriginRequest(req)) throw Object.assign(new Error('許可されていない接続元です。'), { statusCode: 403 });
       if (job.status === 'scanning') throw Object.assign(new Error('スキャン中は削除できません。'), { statusCode: 409 });
+      resultStore.clear();
       lastResult = null;
-      try { if (fs.existsSync(RESULT_PATH)) fs.unlinkSync(RESULT_PATH); } catch (_) {}
       job = { status: 'idle', startedAt: null, finishedAt: null, rootPath: null, scannedFiles: 0, scannedFolders: 0, scannedBytes: 0, skipped: 0, currentPath: '', error: null };
       jsonResponse(res, 200, { cleared: true }); return;
     }

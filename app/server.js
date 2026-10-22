@@ -22,7 +22,7 @@ const { systemPayload } = require('./lib/system');
 const { buildCsv, buildJson, createDatabaseBackup, deleteRange, temporaryBackupPath } = require('./lib/export');
 const { DAY_MS, comparisonBounds, formatDateInput, granularityForSpan, localStartOfMonth, safeRange } = require('./lib/time');
 const {
-  clientKind, collectLocalNetworks, evaluateAccess, normalizeAddress, normalizeNetworkList,
+  clientKind, collectLocalNetworks, evaluateAccess, isLoopbackAddress, normalizeAddress, normalizeNetworkList,
   requestHostname, sameOriginRequest,
 } = require('./lib/security');
 
@@ -33,11 +33,14 @@ const CONFIG_PATH = process.env.PC_POWER_CONFIG || path.join(APP_DIR, 'config.js
 const LOG_DIR = process.env.PC_POWER_LOG_DIR || path.join(APP_DIR, 'logs');
 const PID_PATH = path.join(APP_DIR, 'dashboard.pid');
 const STORAGE_SERVER_PATH = path.join(APP_DIR, 'storage-map', 'server.js');
-const STORAGE_RESULT_PATH = path.join(APP_DIR, 'storage-map', 'data', 'last-scan.json');
+const STORAGE_RESULT_PATH = path.join(process.env.PC_STORAGE_DATA || path.join(APP_DIR, 'storage-map', 'data'), 'last-scan.json');
 const WATTSEAL_PATH = path.join(APP_DIR, 'WattSeal.exe');
 const PORT = Number(process.env.PC_POWER_PORT || 17891);
 const STORAGE_PORT = Number(process.env.PC_STORAGE_PORT || 17892);
-const APP_VERSION = '0.12.1';
+// Tailscale Serve は必ずこの読取専用口へ向ける。本体APIとは別のHTTPサーバーで、
+// loopback 経由でも権限を LAN として固定する。
+const READ_ONLY_PORT = Number(process.env.PC_POWER_READONLY_PORT || 17893);
+const APP_VERSION = '0.13.0';
 // 既定は「ブラウザーを閉じて約10分」。PC_POWER_IDLE_MSは動作確認用の上書き（通常は使わない）。
 const IDLE_EXIT_MS = Number(process.env.PC_POWER_IDLE_MS || 10 * 60 * 1000);
 
@@ -156,6 +159,18 @@ function evaluateRequest(req) {
   const { networks, virtualNetworks } = localNetworks();
   const extraNetworks = normalizeNetworkList(config.lanAllowedNetworks);
   const access = evaluateAccess(address, networks, extraNetworks);
+  // loopback へのリバースプロキシも「PC本人」にはしない。
+  // プロキシ識別情報は管理権限を与える根拠にせず、存在した場合は閲覧側へ降格するだけ。
+  const proxyHeaderPresent = [
+    'tailscale-user-login', 'tailscale-user-name', 'tailscale-app-capabilities',
+    'forwarded', 'x-forwarded-for', 'x-forwarded-host', 'x-forwarded-proto',
+  ].some((name) => Object.hasOwn(req?.headers || {}, name));
+  const requestHost = requestHostname(req);
+  const proxyHost = requestHost !== 'localhost' && !isLoopbackAddress(requestHost);
+  if (access.kind === 'local' && (proxyHeaderPresent || proxyHost)) {
+    access.kind = 'lan';
+    access.matched = 'reverse-proxy';
+  }
   return {
     kind: access.kind,
     allowed: access.allowed,
@@ -168,10 +183,35 @@ function evaluateRequest(req) {
   };
 }
 
-function networkInfoPayload(req) {
-  const context = evaluateRequest(req);
+function networkInfoPayload(req, knownContext = null) {
+  const context = knownContext || evaluateRequest(req);
   const config = configStore.load();
   const keepAlive = Boolean(config.lanKeepAlive && config.lanAccess);
+  if (context.kind !== 'local') {
+    return {
+      client: 'lan',
+      canWrite: false,
+      lanAccess: HOST === '0.0.0.0',
+      urls: [],
+      addresses: [],
+      smartphoneUrls: [],
+      allowedNetworks: [],
+      extraAllowedNetworks: [],
+      excludedVirtualNetworks: [],
+      readOnlyForLan: true,
+      readOnlyNote: 'この画面は閲覧専用です。設定変更・削除・再起動などはPC内から行ってください。',
+      keepAlive,
+      idleExitMinutes: Math.round(IDLE_EXIT_MS / 60000),
+      serverState: {
+        startedAt,
+        lastActivityAt: lastActivity,
+        uptimeSeconds: Math.round((Date.now() - startedAt) / 1000),
+        keepAliveEnabled: keepAlive,
+        port: READ_ONLY_PORT,
+        host: '127.0.0.1',
+      },
+    };
+  }
   const addresses = context.networks.map((network) => ({
     name: network.interfaceName,
     address: network.address,
@@ -646,19 +686,24 @@ async function storageStatusPayload() {
     scanState: 'unknown',
   };
   try {
-    const stat = fs.statSync(STORAGE_RESULT_PATH);
-    payload.lastScanAt = stat.mtimeMs;
-    payload.lastScanBytes = stat.size;
+    const saved = JSON.parse(fs.readFileSync(STORAGE_RESULT_PATH, 'utf8').replace(/^\uFEFF/, ''));
+    payload.lastScanAt = Number(saved.finishedAt || 0) || null;
+    payload.lastScanBytes = Number(saved.summary?.scannedBytes || 0);
+    payload.rootPath = saved.rootPath || null;
+    payload.skipped = Number(saved.summary?.skipped || 0);
   } catch (_) {}
   try {
     const response = await fetch(`http://127.0.0.1:${STORAGE_PORT}/api/status`, { signal: AbortSignal.timeout(700) });
     if (response.ok) {
       const status = await response.json().catch(() => null);
       payload.running = true;
-      payload.scanning = Boolean(status?.scanning);
-      payload.scanState = status?.scanning ? 'scanning' : 'idle';
+      payload.scanning = status?.status === 'scanning';
+      payload.scanState = status?.status || 'unknown';
       payload.lastScanAt = status?.finishedAt || status?.lastScanAt || payload.lastScanAt;
-      payload.rootPath = status?.rootPath || null;
+      payload.rootPath = status?.rootPath || payload.rootPath;
+      payload.scannedFiles = Number(status?.scannedFiles || 0);
+      payload.scannedFolders = Number(status?.scannedFolders || 0);
+      payload.scannedBytes = Number(status?.scannedBytes || 0);
     }
   } catch (_) {}
   return payload;
@@ -810,12 +855,14 @@ async function deleteRangeAction(body) {
 }
 
 async function clearStorageCache() {
+  let response;
+  try { response = await fetch(`http://127.0.0.1:${STORAGE_PORT}/api/clear`, { method: 'POST', signal: AbortSignal.timeout(1200) }); } catch (_) {}
+  if (response && !response.ok) throw httpError('スキャン中、または保存結果を削除できませんでした。', response.status);
   try {
-    if (fs.existsSync(STORAGE_RESULT_PATH)) fs.unlinkSync(STORAGE_RESULT_PATH);
+    if (!response) require('./storage-map/saved-results').createResultStore(path.dirname(STORAGE_RESULT_PATH)).clear();
   } catch (_) {
     throw httpError('容量スキャン結果を削除できませんでした。', 500);
   }
-  try { await fetch(`http://127.0.0.1:${STORAGE_PORT}/api/clear`, { method: 'POST', signal: AbortSignal.timeout(1200) }); } catch (_) {}
   logger.info('容量スキャン結果を削除しました（本人操作）。');
   return { cleared: true };
 }
@@ -912,12 +959,17 @@ function streamFile(res, filePath, options) {
 const READ_ONLY_LAN_ALLOWED = new Set([
   '/api/ping', '/api/summary', '/api/history', '/api/realtime', '/api/system', '/api/data-status',
   '/api/breakdown', '/api/sessions',
-  '/api/access-info', '/api/settings', '/api/export', '/api/export.json', '/api/logs', '/api/storage-status',
+  '/api/access-info', '/api/settings', '/api/export', '/api/export.json', '/api/storage-status',
 ]);
 
-const server = http.createServer(async (req, res) => {
+async function handleDashboardRequest(req, res, forcedKind = null) {
   const requestStarted = Date.now();
   const context = evaluateRequest(req);
+  if (forcedKind) {
+    // プロキシが localhost から接続しても管理者扱いにしない。
+    context.kind = forcedKind;
+    context.allowed = true;
+  }
   const kind = context.kind;
   const url = new URL(req.url, `http://${HOST}:${PORT}`);
 
@@ -991,7 +1043,7 @@ const server = http.createServer(async (req, res) => {
       return;
     }
     if (req.method === 'GET' && url.pathname === '/api/access-info') {
-      jsonResponse(res, 200, networkInfoPayload(req));
+      jsonResponse(res, 200, networkInfoPayload(req, context));
       return;
     }
     if (req.method === 'GET' && url.pathname === '/api/storage-status') {
@@ -1005,7 +1057,7 @@ const server = http.createServer(async (req, res) => {
       return;
     }
     if (req.method === 'GET' && url.pathname === '/api/settings') {
-      jsonResponse(res, 200, config);
+      jsonResponse(res, 200, isLan ? { ...config, lanAllowedNetworks: [] } : config);
       return;
     }
     if (req.method === 'GET' && url.pathname === '/api/export') {
@@ -1120,7 +1172,14 @@ const server = http.createServer(async (req, res) => {
     }
     if (!res.headersSent) jsonResponse(res, status, { error: error.message || String(error) });
   }
-});
+}
+
+const server = http.createServer((req, res) => handleDashboardRequest(req, res));
+// Serve / reverse proxy 用の入口。loopback のみで待受け、要求権限も常に LAN に固定。
+// Tailscale 側の設定は自動変更しない。Serve を使う場合はこのポートを指定する。
+const readOnlyServer = READ_ONLY_PORT > 0 && READ_ONLY_PORT !== PORT
+  ? http.createServer((req, res) => handleDashboardRequest(req, res, 'lan'))
+  : null;
 
 function openBrowser() {
   if (process.env.PC_POWER_NO_BROWSER === '1' || browserOpened) return;
@@ -1152,6 +1211,15 @@ server.listen(PORT, HOST, () => {
   openBrowser();
 });
 
+if (readOnlyServer) {
+  readOnlyServer.on('error', (error) => {
+    logger.warn(`読取専用入口を起動できませんでした（port ${READ_ONLY_PORT}）: ${error.message}`);
+  });
+  readOnlyServer.listen(READ_ONLY_PORT, '127.0.0.1', () => {
+    logger.info(`読取専用入口: http://127.0.0.1:${READ_ONLY_PORT}（loopbackのみ・管理API拒否）`);
+  });
+}
+
 function removeOwnPidFile() {
   try {
     if (fs.readFileSync(PID_PATH, 'utf8').trim() === String(process.pid)) fs.unlinkSync(PID_PATH);
@@ -1159,8 +1227,14 @@ function removeOwnPidFile() {
 }
 
 process.on('exit', removeOwnPidFile);
-process.on('SIGTERM', () => server.close(() => process.exit(0)));
-process.on('SIGINT', () => server.close(() => process.exit(0)));
+process.on('SIGTERM', () => {
+  readOnlyServer?.close();
+  server.close(() => process.exit(0));
+});
+process.on('SIGINT', () => {
+  readOnlyServer?.close();
+  server.close(() => process.exit(0));
+});
 
 // 既定ではブラウザーを閉じてから約10分で表示サーバーを終了する。
 // 「LAN閲覧中はサーバーを維持する」を本人が有効にした場合だけ常駐する。

@@ -9,6 +9,8 @@ const state = {
   visibleItems: [],
   largestFilter: '',
   polling: null,
+  drives: [],
+  selectionToken: 0,
 };
 
 const byId = (id) => document.getElementById(id);
@@ -53,11 +55,23 @@ async function json(url, options = {}) {
 function setStatus(text, type = '') {
   byId('statusText').textContent = text;
   byId('statusText').className = `status ${type}`;
+  byId('scanFeedback').textContent = text;
+  byId('scanFeedback').className = `scan-feedback ${type}`;
+}
+
+function selectDriveForPath(targetPath) {
+  const normalized = String(targetPath || '').toLowerCase();
+  const buttons = byId('driveList').querySelectorAll('[data-drive-index]');
+  buttons.forEach((button) => {
+    const drive = state.drives[Number(button.dataset.driveIndex)];
+    button.classList.toggle('active', Boolean(drive && normalized.startsWith(String(drive.path).toLowerCase())));
+  });
 }
 
 async function loadDrives() {
   try {
     const { drives } = await json('/api/drives');
+    state.drives = drives;
     const host = byId('driveList');
     if (!drives.length) {
       host.innerHTML = '<p class="muted">ドライブを取得できませんでした。下へ直接入力してください。</p>';
@@ -68,7 +82,8 @@ async function loadDrives() {
       const percent = drive.total > 0 ? used / drive.total * 100 : 0;
       return `<button class="drive" data-drive-index="${index}">
         <strong>${escapeHtml(drive.path)} ${escapeHtml(drive.label)}</strong>
-        <small>${drive.total ? `${formatBytes(used)} / ${formatBytes(drive.total)} 使用` : '容量情報なし'}</small>
+        <small>${drive.total ? `使用 ${formatBytes(used)} / ${formatBytes(drive.total)}` : '容量情報なし'}</small>
+        <span class="drive-free">${drive.total ? `空き ${formatBytes(drive.free)} · ${Math.round(percent)}% 使用` : ''}</span>
         <div class="drive-meter"><span style="width:${Math.min(100, percent)}%"></span></div>
       </button>`;
     }).join('');
@@ -76,12 +91,15 @@ async function loadDrives() {
       button.addEventListener('click', () => {
         host.querySelectorAll('.drive').forEach((item) => item.classList.toggle('active', item === button));
         byId('pathInput').value = drives[Number(button.dataset.driveIndex)].path;
+        loadSavedPath(byId('pathInput').value);
       });
     });
     if (!byId('pathInput').value && drives[0]) {
-      byId('pathInput').value = drives[0].path;
-      host.querySelector('.drive')?.classList.add('active');
+      const initialPath = state.result?.rootPath || drives[0].path;
+      byId('pathInput').value = initialPath;
+      selectDriveForPath(initialPath);
     }
+    selectDriveForPath(byId('pathInput').value);
   } catch (error) {
     byId('driveList').innerHTML = `<p class="muted">${escapeHtml(error.message)}</p>`;
   }
@@ -186,7 +204,9 @@ function renderContents(node) {
   const items = [
     ...(node.children || []).filter((item) => item.size > 0).map((item) => ({ ...item, kind: 'folder' })),
     ...(node.fileGroups || []).filter((item) => item.size > 0),
-  ].sort((a, b) => b.size - a.size);
+  ].filter((item) => item.name.toLowerCase().includes(byId('contentsFilter').value.trim().toLowerCase()))
+    .sort((a, b) => byId('contentsSort').value === 'name' ? a.name.localeCompare(b.name, 'ja') : b.size - a.size);
+  byId('contentsCount').textContent = `${items.length}項目 · この階層 ${formatBytes(node.size)} · フォルダ名を押すと中へ移動`;
   byId('contentsTitle').textContent = `${node.name} の中身`;
   const body = byId('contentRows');
   if (!items.length) {
@@ -196,15 +216,15 @@ function renderContents(node) {
   body.innerHTML = items.map((item, index) => {
     const percent = node.size > 0 ? item.size / node.size * 100 : 0;
     return `<tr data-content-index="${index}" class="${item.kind === 'folder' ? 'clickable' : ''}">
-      <td class="content-name" title="${escapeHtml(item.path || item.name)}">${item.kind === 'folder' ? '📁 ' : ''}${escapeHtml(item.name)}</td>
+      <td class="content-name" title="${escapeHtml(item.path || item.name)}">${item.kind === 'folder' ? `<button class="folder-link" data-folder-index="${index}">${escapeHtml(item.name)} <span aria-hidden="true">›</span></button>` : escapeHtml(item.name)}</td>
       <td>${item.kind === 'folder' ? 'フォルダ' : `${integer.format(item.count || 0)}ファイル`}</td>
       <td>${formatBytes(item.size)}</td>
-      <td>${oneDecimal.format(percent)}%</td>
+      <td><div class="size-share"><span style="width:${Math.min(100, percent)}%"></span><b>${oneDecimal.format(percent)}%</b></div></td>
     </tr>`;
   }).join('');
-  body.querySelectorAll('[data-content-index]').forEach((row) => {
-    row.addEventListener('dblclick', () => {
-      const item = items[Number(row.dataset.contentIndex)];
+  body.querySelectorAll('[data-folder-index]').forEach((row) => {
+    row.addEventListener('click', () => {
+      const item = items[Number(row.dataset.folderIndex)];
       if (item.kind === 'folder') setCurrentNode(item);
     });
   });
@@ -213,6 +233,8 @@ function renderContents(node) {
 function setCurrentNode(node) {
   const actual = state.nodeMap.get(node.path.toLowerCase()) || node;
   state.currentNode = actual;
+  byId('contentsFilter').value = '';
+  byId('upButton').disabled = !actual.parentPath;
   renderBreadcrumbs(actual);
   renderTreemap(actual);
   renderContents(actual);
@@ -228,7 +250,8 @@ function renderCategories(categories) {
 
 function renderLargest() {
   const query = state.largestFilter.trim().toLowerCase();
-  const items = (state.result?.largest || []).filter((item) => !query || `${item.name} ${item.path}`.toLowerCase().includes(query)).slice(0, 100);
+  const kind = byId('largestKind').value;
+  const items = (state.result?.largest || []).filter((item) => (kind === 'all' || item.kind === kind) && (!query || `${item.name} ${item.path}`.toLowerCase().includes(query))).slice(0, 100);
   const body = byId('largestRows');
   if (!items.length) {
     body.innerHTML = '<tr><td colspan="5" class="muted">該当する項目はありません。</td></tr>';
@@ -242,7 +265,7 @@ function renderLargest() {
     <td><button class="link-button" data-open-index="${index}">開く</button></td>
   </tr>`).join('');
   body.querySelectorAll('[data-open-index]').forEach((button) => {
-    button.addEventListener('click', () => openPath(items[Number(button.dataset.openIndex)].path));
+    button.addEventListener('click', () => openPath(items[Number(button.dataset.openIndex)].path).catch((error) => setStatus(error.message, 'error')));
   });
 }
 
@@ -268,6 +291,8 @@ function renderComparison(comparison) {
 function renderResult(result) {
   state.result = result;
   state.nodeMap = buildNodeMap(result.tree);
+  byId('pathInput').value = result.rootPath;
+  selectDriveForPath(result.rootPath);
   byId('resultArea').classList.remove('hidden');
   byId('scannedSize').textContent = formatBytes(result.summary.scannedBytes);
   if (result.summary.driveTotal) {
@@ -285,7 +310,39 @@ function renderResult(result) {
   renderComparison(result.comparison);
   setCurrentNode(result.tree);
   renderLargest();
-  setStatus(`表示中：${result.rootPath}`, 'ok');
+  setStatus(`${result.rootPath} · ${new Date(result.finishedAt).toLocaleString('ja-JP')} の保存結果`, 'ok');
+  byId('scanButton').textContent = '再スキャンして更新';
+  byId('savedScanSelect').value = result.rootPath;
+}
+
+async function loadSavedScans() {
+  const { scans } = await json('/api/saved-scans');
+  byId('savedScans').classList.toggle('hidden', !scans.length);
+  byId('savedScanSelect').innerHTML = '<option value="">場所を選択</option>' + scans.map((item) =>
+    `<option value="${escapeHtml(item.rootPath)}">${escapeHtml(item.rootPath)} — ${escapeHtml(new Date(item.finishedAt).toLocaleString('ja-JP'))} · ${formatBytes(item.scannedBytes)}</option>`).join('');
+  byId('savedScanSelect').value = state.result?.rootPath || '';
+}
+
+async function loadSavedPath(target) {
+  if (!target.trim()) return;
+  const token = ++state.selectionToken;
+  byId('pathInput').value = target;
+  selectDriveForPath(target);
+  byId('resultArea').classList.add('hidden');
+  state.result = null;
+  state.currentNode = null;
+  byId('scanButton').textContent = 'この場所をスキャン';
+  setStatus('保存結果を読み込んでいます…');
+  try {
+    const result = await json(`/api/result?path=${encodeURIComponent(target)}`);
+    if (token !== state.selectionToken) return;
+    if (result.empty) {
+      byId('savedScanSelect').value = '';
+      setStatus(`${target} の保存結果はありません。「この場所をスキャン」で保存できます。`);
+      return;
+    }
+    renderResult(result);
+  } catch (error) { if (token === state.selectionToken) setStatus(error.message, 'error'); }
 }
 
 async function loadLastResult() {
@@ -306,7 +363,7 @@ async function pickFolder() {
   byId('pickButton').disabled = true;
   try {
     const selected = await json('/api/pick-folder', { method: 'POST' });
-    if (selected.path) byId('pathInput').value = selected.path;
+    if (selected.path) await loadSavedPath(selected.path);
   } finally {
     byId('pickButton').disabled = false;
   }
@@ -322,8 +379,8 @@ async function startScan() {
   byId('progressArea').classList.remove('hidden');
   setStatus('スキャン中です');
   if (state.polling) clearInterval(state.polling);
-  await pollStatus();
   state.polling = setInterval(pollStatus, 1000);
+  await pollStatus();
 }
 
 async function pollStatus() {
@@ -337,7 +394,7 @@ async function pollStatus() {
       byId('scanButton').disabled = false;
       byId('progressArea').classList.add('hidden');
       const result = await json('/api/result');
-      if (result && !result.empty) renderResult(result);
+      if (result && !result.empty) { ++state.selectionToken; renderResult(result); await loadSavedScans(); }
     } else if (status.status === 'error') {
       clearInterval(state.polling);
       state.polling = null;
@@ -352,7 +409,7 @@ async function pollStatus() {
 
 async function openPath(targetPath) {
   await json('/api/open', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: targetPath }),
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: targetPath, rootPath: state.result?.rootPath }),
   });
 }
 
@@ -379,6 +436,24 @@ byId('largestFilter').addEventListener('input', (event) => {
   state.largestFilter = event.target.value;
   renderLargest();
 });
+byId('pathInput').addEventListener('input', (event) => selectDriveForPath(event.target.value));
+byId('pathInput').addEventListener('change', (event) => loadSavedPath(event.target.value));
+byId('savedScanSelect').addEventListener('change', (event) => { if (event.target.value) loadSavedPath(event.target.value); });
+byId('contentsFilter').addEventListener('input', () => state.currentNode && renderContents(state.currentNode));
+byId('contentsSort').addEventListener('change', () => state.currentNode && renderContents(state.currentNode));
+byId('largestKind').addEventListener('change', renderLargest);
+byId('upButton').addEventListener('click', () => {
+  const parent = state.currentNode?.parentPath;
+  if (parent && state.nodeMap.has(parent.toLowerCase())) setCurrentNode(state.nodeMap.get(parent.toLowerCase()));
+});
 
-Promise.all([loadDrives(), loadLastResult()]);
+Promise.all([loadDrives(), loadSavedScans().then(loadLastResult)]).catch((error) => setStatus(error.message, 'error'));
 setInterval(() => { if (!document.hidden) json('/api/status').catch(() => {}); }, 60000);
+
+// Let the parent page own scrolling while the result grows or filters change.
+if (document.body.classList.contains('embedded') && document.referrer) {
+  const parentOrigin = new URL(document.referrer).origin;
+  new ResizeObserver(() => {
+    window.parent.postMessage({ type: 'storage-height', height: Math.ceil(document.querySelector('.shell').getBoundingClientRect().height) }, parentOrigin);
+  }).observe(document.querySelector('.shell'));
+}

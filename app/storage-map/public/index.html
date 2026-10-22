@@ -10,23 +10,33 @@
   <main class="shell">
     <header class="topbar">
       <div>
-        <p class="eyebrow">LOCAL STORAGE VIEW</p>
         <h1>PC容量マップ</h1>
         <p id="statusText" class="status">ドライブを確認しています</p>
       </div>
       <div class="actions">
         <button id="powerButton" class="button secondary">電気代へ戻る</button>
-        <button id="pickButton" class="button secondary">フォルダ選択</button>
-        <button id="scanButton" class="button">スキャン開始</button>
       </div>
     </header>
 
     <section class="scan-box">
+      <div class="scan-heading">
+        <div><h2>スキャンする場所</h2><p class="muted">ドライブを選ぶか、フォルダを指定します。</p></div>
+        <div class="actions">
+          <button id="pickButton" class="button secondary">フォルダ選択</button>
+          <button id="scanButton" class="button">この場所をスキャン</button>
+        </div>
+      </div>
       <div id="driveList" class="drive-list"></div>
+      <div id="savedScans" class="saved-scans hidden">
+        <label for="savedScanSelect">保存済みの場所</label>
+        <select id="savedScanSelect"><option value="">場所を選択</option></select>
+        <small>選ぶと前回の結果を表示します。更新はスキャンボタンから。</small>
+      </div>
       <label class="path-row">
         <span>調べる場所</span>
         <input id="pathInput" type="text" placeholder="例：E:\ または E:\SteamLibrary">
       </label>
+      <p id="scanFeedback" class="scan-feedback" role="status" aria-live="polite">ドライブを選んでスキャンしてください。前回の結果があれば自動で表示します。</p>
       <div id="progressArea" class="progress-area hidden">
         <div class="progress-track"><div id="progressBar" class="progress-bar"></div></div>
         <p id="progressText">準備中</p>
@@ -45,10 +55,9 @@
       <section class="panel map-panel">
         <div class="panel-heading">
           <div>
-            <p class="eyebrow">TREEMAP</p>
             <h2>容量の地図</h2>
           </div>
-          <button id="openFolderButton" class="button secondary small">この場所を開く</button>
+          <div class="actions"><button id="upButton" class="button secondary small">↑ ひとつ上</button><button id="openFolderButton" class="button secondary small">エクスプローラーで開く</button></div>
         </div>
         <nav id="breadcrumbs" class="breadcrumbs"></nav>
         <div id="treemap" class="treemap"></div>
@@ -57,11 +66,13 @@
 
       <section class="two-column">
         <article class="panel">
-          <div class="panel-heading"><div><p class="eyebrow">CATEGORY</p><h2>用途別</h2></div></div>
+          <div class="panel-heading"><div><h2>用途別</h2></div></div>
           <div id="categoryList" class="bar-list"></div>
         </article>
         <article class="panel">
-          <div class="panel-heading"><div><p class="eyebrow">CONTENTS</p><h2 id="contentsTitle">この階層の中身</h2></div></div>
+          <div class="panel-heading"><div><h2 id="contentsTitle">この階層の中身</h2></div></div>
+          <div class="list-controls"><input id="contentsFilter" type="search" placeholder="この階層を検索" aria-label="この階層を検索"><select id="contentsSort" aria-label="一覧の並べ替え"><option value="size">容量が大きい順</option><option value="name">名前順</option></select></div>
+          <p id="contentsCount" class="hint"></p>
           <div class="table-wrap">
             <table>
               <thead><tr><th>名前</th><th>種類</th><th>容量</th><th>割合</th></tr></thead>
@@ -73,7 +84,7 @@
 
       <section id="comparisonPanel" class="panel hidden">
         <div class="panel-heading">
-          <div><p class="eyebrow">CHANGE</p><h2>前回スキャンからの変化</h2><small class="muted">上位のフォルダを比較</small></div>
+          <div><h2>前回スキャンからの変化</h2><small class="muted">同じ場所をスキャンした結果を比較</small></div>
           <strong id="totalDelta" class="delta-value">--</strong>
         </div>
         <div class="table-wrap">
@@ -86,8 +97,8 @@
 
       <section class="panel">
         <div class="panel-heading">
-          <div><p class="eyebrow">LARGEST</p><h2>特に大きいフォルダ・ファイル</h2></div>
-          <input id="largestFilter" class="filter" type="search" placeholder="名前・パスで絞る">
+          <div><h2>特に大きいフォルダ・ファイル</h2></div>
+          <div class="list-controls"><input id="largestFilter" class="filter" type="search" placeholder="名前・パスで絞る" aria-label="大きい項目を検索"><select id="largestKind" aria-label="項目の種類"><option value="all">すべて</option><option value="folder">フォルダのみ</option><option value="file">ファイルのみ</option></select></div>
         </div>
         <div class="table-wrap large-table">
           <table>
@@ -98,7 +109,7 @@
       </section>
     </section>
 
-    <p class="notice">データはこのPC内だけに保存します。削除機能はありません。システム保護フォルダなど、権限がない場所は集計から外れる場合があります。</p>
+    <p class="notice">結果はこのPC内だけに保存します。システム保護フォルダなど、権限がない場所は集計から外れる場合があります。</p>
   </main>
   <script src="/app.js" defer></script>
 </body>

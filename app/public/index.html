@@ -67,7 +67,7 @@
       <div class="view-intro">
         <div>
           <p class="eyebrow">まず見る</p>
-          <h2 id="homeHeading">このPCの電力のようす</h2>
+          <h2 id="homeHeading">電力と料金</h2>
           <p id="homeSubheading" class="muted">現在の状態と、選択した期間の料金を表示します。</p>
         </div>
         <span id="homeRangeLabel" class="chip muted">今日</span>
@@ -100,9 +100,16 @@
         </article>
       </section>
 
+      <section class="home-sensors" aria-label="現在のPC負荷">
+        <div><span>CPU</span><strong id="homeCpu">計測中…</strong></div>
+        <div><span>GPU</span><strong id="homeGpu">未取得</strong></div>
+        <div><span>メモリ</span><strong id="homeMemory">--</strong></div>
+        <small id="homeSensorsUpdated">PC状態の取得待ち</small>
+      </section>
+
       <section class="panel">
         <div class="panel-heading">
-          <div><p class="eyebrow">いま分かること</p><h2>短いまとめ</h2></div>
+          <div><h2>使用状況</h2></div>
           <span class="muted">詳細は「履歴・料金」タブへ</span>
         </div>
         <div class="insight-grid">
@@ -339,9 +346,8 @@
     <section id="storageView" class="view">
       <div class="view-intro">
         <div>
-          <p class="eyebrow">STORAGE MAP</p>
-          <h2>容量を「何に使っているか」で見る</h2>
-          <p class="muted">スキャンは、この画面で「スキャン開始」を押した時だけ動きます。</p>
+          <h2>ストレージ</h2>
+          <p class="muted">ドライブを選んで「この場所をスキャン」を押すと、フォルダごとの概算を確認できます。</p>
         </div>
         <button id="reloadStorage" class="button secondary" type="button">容量画面を再読込</button>
       </div>
@@ -349,7 +355,7 @@
         <div class="insight-grid">
           <article><span>スキャン状態</span><strong id="storageState">確認中</strong><small id="storageStateDetail">--</small></article>
           <article><span>最終スキャン</span><strong id="storageLastScan">--</strong><small id="storageLastScanDetail">--</small></article>
-          <article><span>結果の保存サイズ</span><strong id="storageCacheSize">--</strong><small id="storageCacheDetail">--</small></article>
+          <article><span>前回確認できた容量</span><strong id="storageCacheSize">--</strong><small id="storageCacheDetail">--</small></article>
           <article><span>前回との比較</span><strong id="storageDiff">--</strong><small id="storageDiffDetail">容量画面で確認できます</small></article>
         </div>
       </section>

@@ -56,6 +56,7 @@ async function withServer(scenario, run, options = {}) {
   const dir = path.join(workDir, scenario);
   const fixture = createFixture(dir, scenario, options);
   const port = portCursor++;
+  const readOnlyPort = port + 1000;
   const child = spawn(process.execPath, ['app/server.js'], {
     cwd: root,
     env: {
@@ -64,6 +65,7 @@ async function withServer(scenario, run, options = {}) {
       PC_POWER_CONFIG: fixture.configPath,
       PC_POWER_LOG_DIR: path.join(dir, 'logs'),
       PC_POWER_PORT: String(port),
+      PC_POWER_READONLY_PORT: String(readOnlyPort),
       PC_POWER_HOST: options.host || '127.0.0.1',
       PC_POWER_NO_BROWSER: '1',
     },
@@ -71,7 +73,8 @@ async function withServer(scenario, run, options = {}) {
   });
   try {
     await waitForServer(port);
-    await run(port, fixture);
+    await waitForServer(readOnlyPort);
+    await run(port, fixture, readOnlyPort);
   } finally {
     child.kill('SIGTERM');
     await new Promise((resolve) => {
@@ -95,6 +98,54 @@ async function history(port, query = 'range=today') {
 
 after(() => {
   try { fs.rmSync(workDir, { recursive: true, force: true }); } catch (_) {}
+});
+
+describe('リバースプロキシ用の読取専用入口', () => {
+  it('localhost 経由でも閲覧権限に固定し、管理APIとDBバックアップを拒否する', async () => {
+    await withServer('readonly-gateway', async (_adminPort, _fixture, readOnlyPort) => {
+      const access = await request(readOnlyPort, '/api/access-info');
+      assert.equal(access.statusCode, 200, access.body);
+      assert.equal(JSON.parse(access.body).canWrite, false);
+      assert.equal(JSON.parse(access.body).client, 'lan');
+      assert.deepEqual(JSON.parse(access.body).addresses, []);
+
+      const summaryResponse = await request(readOnlyPort, '/api/summary?range=today');
+      assert.equal(summaryResponse.statusCode, 200, summaryResponse.body);
+
+      const logs = await request(readOnlyPort, '/api/logs');
+      assert.equal(logs.statusCode, 403);
+
+      for (const [pathname, method, body] of [
+        ['/api/settings', 'POST', '{}'],
+        ['/api/clear-power-history', 'POST', '{"confirmation":"DELETE_POWER_HISTORY"}'],
+        ['/api/backup/db', 'GET', undefined],
+      ]) {
+        const response = await request(readOnlyPort, pathname, { method, body });
+        assert.equal(response.statusCode, 403, `${method} ${pathname}: ${response.body}`);
+      }
+    });
+  });
+
+  it('Serve風ヘッダーまたは外部Hostが本体ポートへ来ても管理権限へ昇格しない', async () => {
+    await withServer('readonly-proxy-guard', async (adminPort) => {
+      const withIdentity = await request(adminPort, '/api/access-info', {
+        headers: { 'Tailscale-User-Login': 'test@example.invalid' },
+      });
+      assert.equal(JSON.parse(withIdentity.body).canWrite, false);
+
+      const externalHost = await request(adminPort, '/api/access-info', {
+        headers: { Host: 'dashboard.example.invalid' },
+      });
+      assert.equal(JSON.parse(externalHost.body).canWrite, false);
+
+      const write = await request(adminPort, '/api/settings', {
+        method: 'POST',
+        headers: { 'Tailscale-User-Login': 'test@example.invalid' },
+        body: '{}',
+      });
+      assert.equal(write.statusCode, 403, write.body);
+    });
+  });
 });
 
 describe('空のDB', () => {
