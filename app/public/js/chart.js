@@ -7,7 +7,8 @@ function prepare(canvas, fallbackHeight = 280) {
   const rect = canvas.getBoundingClientRect();
   const ratio = Math.max(1, window.devicePixelRatio || 1);
   const width = Math.max(280, rect.width || 280);
-  const height = Number(canvas.getAttribute('height') || fallbackHeight);
+  const height = Number(canvas.dataset.logicalHeight || canvas.getAttribute('height') || fallbackHeight);
+  canvas.dataset.logicalHeight = String(height);
   canvas.width = Math.round(width * ratio);
   canvas.height = Math.round(height * ratio);
   canvas.style.height = `${height}px`;
@@ -67,16 +68,23 @@ function drawAxes(ctx, width, height, maxValue, formatValue) {
 function drawXLabels(ctx, area, height, positions, labels) {
   if (!positions.length) return;
   const maxLabels = Math.max(2, Math.floor(area.plotWidth / 78));
-  const step = Math.max(1, Math.ceil((positions.length - 1) / Math.max(1, maxLabels - 1)));
-  const indexes = [];
-  for (let index = 0; index < positions.length; index += step) indexes.push(index);
-  if (indexes.at(-1) !== positions.length - 1) indexes.push(positions.length - 1);
+  const indexes = [...new Set(Array.from({ length: maxLabels }, (_, slot) => {
+    const target = positions[0] + (positions.at(-1) - positions[0]) * slot / (maxLabels - 1);
+    return positions.reduce((best, value, index) => Math.abs(value - target) < Math.abs(positions[best] - target) ? index : best, 0);
+  }))];
   ctx.font = '10px "Segoe UI", sans-serif';
   ctx.fillStyle = '#8fa0b8';
   ctx.textBaseline = 'bottom';
+  let lastRight = -Infinity;
+  const finalLeft = positions.at(-1) - ctx.measureText(labels.at(-1) || '').width;
   for (const index of indexes) {
+    const width = ctx.measureText(labels[index] || '').width;
+    const left = positions[index] - (index === 0 ? 0 : index === positions.length - 1 ? width : width / 2);
+    const right = left + width;
+    if (left < lastRight + 8 || (index !== positions.length - 1 && right > finalLeft - 8)) continue;
     ctx.textAlign = index === 0 ? 'left' : index === positions.length - 1 ? 'right' : 'center';
     ctx.fillText(labels[index], positions[index], height - 6);
+    lastRight = right;
   }
 }
 
@@ -128,22 +136,23 @@ export function drawLineChart(canvas, options) {
     gradient.addColorStop(0, options.fill);
     gradient.addColorStop(1, 'rgba(74,168,255,0)');
     ctx.fillStyle = gradient;
-    ctx.beginPath();
-    let started = false;
+    let segment = [];
+    const fillSegment = () => {
+      if (!segment.length) return;
+      ctx.beginPath();
+      ctx.moveTo(segment[0].x, area.top + area.plotHeight);
+      for (const point of segment) ctx.lineTo(point.x, point.y);
+      ctx.lineTo(segment.at(-1).x, area.top + area.plotHeight);
+      ctx.closePath(); ctx.fill(); segment = [];
+    };
     points.forEach((point, index) => {
       const value = valueOf(point, fillSeries.key);
-      if (value === null) { started = false; return; }
+      if (value === null) { fillSegment(); return; }
+      if (segment.length && Number(point.timestamp) - segment.at(-1).stamp > Math.max(gapMs, segment.at(-1).durationMs || 0)) fillSegment();
       const y = area.top + (1 - value / maximum) * area.plotHeight;
-      if (!started) { ctx.moveTo(xPositions[index], area.top + area.plotHeight); ctx.lineTo(xPositions[index], y); started = true; return; }
-      ctx.lineTo(xPositions[index], y);
+      segment.push({ x: xPositions[index], y, stamp: Number(point.timestamp), durationMs: point.durationMs });
     });
-    const lastPoint = [...points].reverse().find((point) => valueOf(point, fillSeries.key) !== null);
-    if (lastPoint && started) {
-      const lastIndex = points.lastIndexOf(lastPoint);
-      ctx.lineTo(xPositions[lastIndex], area.top + area.plotHeight);
-      ctx.closePath();
-      ctx.fill();
-    }
+    fillSegment();
   }
 
   for (const item of series) {
@@ -160,13 +169,14 @@ export function drawLineChart(canvas, options) {
     let drawing = false;
     let previousStamp = null;
     let previousY = null;
+    let previousDuration = 0;
     points.forEach((point, index) => {
       const value = valueOf(point, item.key);
       if (value === null) { drawing = false; previousStamp = null; previousY = null; return; }
       const stamp = Number(point.timestamp);
       const x = xPositions[index];
       const y = area.top + (1 - value / maximum) * area.plotHeight;
-      const tooFar = previousStamp !== null && stamp - previousStamp > gapMs;
+      const tooFar = previousStamp !== null && stamp - previousStamp > Math.max(gapMs, previousDuration);
       if (!drawing || tooFar) {
         ctx.moveTo(x, y);
         drawing = true;
@@ -176,6 +186,7 @@ export function drawLineChart(canvas, options) {
       }
       previousStamp = stamp;
       previousY = y;
+      previousDuration = Number(point.durationMs || 0);
     });
     ctx.stroke();
     ctx.setLineDash([]);
@@ -311,6 +322,7 @@ export function bindInteractive(canvas, options) {
       if (distance < best) { best = distance; nearest = index; }
     });
     const position = model.xPositions[nearest];
+    if (options.onInspect) options.onInspect(model.points[nearest]);
     if (crosshair) {
       crosshair.style.left = `${position}px`;
       crosshair.style.height = `${model.area.plotHeight}px`;

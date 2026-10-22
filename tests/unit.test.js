@@ -17,6 +17,9 @@ const sessionsLib = require('../app/lib/sessions');
 const { createDatabase } = require('../app/lib/db');
 const { buildCsv, createDatabaseBackup, deleteRange } = require('../app/lib/export');
 const { createFixture } = require('./fixtures');
+const scratchRoot = path.resolve(__dirname, '../_scratch');
+fs.mkdirSync(scratchRoot, { recursive: true });
+process.env.TEMP = scratchRoot; process.env.TMP = scratchRoot;
 
 describe('接続元の判定', () => {
   // このPCが 192.168.1.5/24 と 100.64.1.16/24 に接続している場合を模擬する

@@ -1,7 +1,7 @@
 {
   "name": "PC Local Dashboard",
   "short_name": "PCダッシュボード",
-  "description": "PCの電力・電気代・容量・状態をこのPCの中だけで確認するローカルダッシュボード",
+  "description": "PCの電力・電気代・使用履歴・状態を確認するダッシュボード",
   "lang": "ja",
   "start_url": "/",
   "scope": "/",

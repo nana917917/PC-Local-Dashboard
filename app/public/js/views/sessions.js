@@ -48,5 +48,28 @@ export function createSessionsView(state) {
       + '</tr>').join('') : '<tr><td colspan="10" class="muted">セッションが見つかりません。1時間平均しかない期間は表示できません。</td></tr>';
   }
 
-  return { load, render };
+  function renderActivity(data) {
+    const today = data.today || {};
+    const month = data.month || {};
+    const selected = data.summary || {};
+    byId('activitySummary').innerHTML = [
+      ['今日の記録時間', duration(today.seconds || 0)],
+      ['今日の低負荷', duration(today.idleSeconds || 0)],
+      ['低負荷中の推定料金', `約${money(today.idleCost || 0)}円`],
+      ['今月の低負荷', `${duration(month.idleSeconds || 0)} / 約${money(month.idleCost || 0)}円`],
+      ['選択期間の低負荷', energy(selected.idleKwh || 0)],
+      ['通常 / 低負荷の平均', `${watts(selected.normalAverageWatts)} / ${watts(selected.idleAverageWatts)} W`],
+    ].map(([label, value]) => `<div><span>${label}</span><strong>${value}</strong></div>`).join('');
+    byId('idleSavings').textContent = month.idleAverageWatts != null
+      ? `試算: 低負荷時の平均 ${watts(month.idleAverageWatts)} Wで、1日1時間を30日減らすと約${money(month.idleAverageWatts / 1000 * 30 * (state.config?.electricityRate || 0))}円。スリープや入力なしの時間を検出した結果ではありません。`
+      : '低負荷の記録が増えると節約の目安を試算できます。';
+    byId('activityNote').textContent = data.privacyHidden ? 'アプリ名はPC側のプライバシー設定により非表示です。' : data.note || '';
+    const labels = { game: 'ゲーム', browser: 'ブラウザー', dev: '開発', work: '作業', video: '動画・音楽', system: 'Windows', file: 'ファイル', communication: '連絡', other: 'その他' };
+    byId('activityApps').innerHTML = (data.applications || []).map((app) => `<tr><td>${escapeHtml(app.name)}</td><td>${labels[app.category] || 'その他'}</td><td>${duration(app.seconds)}</td><td>${watts(app.averageWatts)} W</td><td>${watts(app.maxWatts)} W</td><td>${Number(app.kwh || 0).toFixed(3)}</td><td>${money(app.cost)}円</td></tr>`).join('') || '<tr><td colspan="7">表示できるアプリ記録がありません。</td></tr>';
+    byId('gameSessions').innerHTML = (data.games || []).slice(0, 6).map((game) => `<article class="session-card"><h3>${escapeHtml(game.name)}</h3><p class="session-meta">${dateTime(game.start, { short: true })} 〜 ${dateTime(game.end, { timeOnly: true })}</p><dl><div><dt>確認時間</dt><dd>${duration(game.seconds)}</dd></div><div><dt>平均 / 最大PC電力</dt><dd>${watts(game.averageWatts)} / ${watts(game.maxWatts)} W</dd></div><div><dt>PC全体の推定料金</dt><dd>約${money(game.cost)}円</dd></div></dl><p class="chart-note">プロセス記録に基づく区間。ランチャー・バックグラウンド動作を含む場合があります。</p></article>`).join('') || '<p class="muted">ゲームに分類されたプロセス記録はありません。アプリ名を非表示にしている場合も表示されません。</p>';
+    const names = { gap: '記録なし', idle: '低負荷（推定）', high: '高負荷（200W以上）', recording: '電力記録あり' };
+    byId('activityTimeline').innerHTML = (data.timeline || []).map((item) => `<div class="timeline-row ${item.kind}"><time>${dateTime(item.start, { short: true })}</time><strong>${names[item.kind]}</strong><span>〜${dateTime(item.end, { timeOnly: true })} · ${duration(item.seconds)}</span></div>`).join('') || '<p class="muted">細かな時間記録がありません。1時間平均からイベントは生成しません。</p>';
+  }
+
+  return { load, render, renderActivity };
 }

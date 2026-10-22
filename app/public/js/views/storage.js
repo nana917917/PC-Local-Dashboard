@@ -1,7 +1,7 @@
 // 容量画面: 既存の容量マップをそのまま使い、実行状態と最終スキャンだけを上部に要約する。
 
 import { getJson, postJson } from '../api.js';
-import { bytes, dateTime } from '../format.js';
+import { bytes, dateTime, duration } from '../format.js';
 
 const byId = (id) => document.getElementById(id);
 
@@ -19,14 +19,14 @@ export function createStorageView(state) {
       const scanning = status.scanState === 'scanning' || status.scanning;
       byId('storageState').textContent = scanning ? 'スキャン中' : status.running ? '準備完了' : '待機中';
       byId('storageStateDetail').textContent = scanning
-        ? `${status.scannedFolders || 0}フォルダ / ${bytes(status.scannedBytes || 0)}`
+        ? `${status.scannedFiles || 0}ファイル・${duration(status.elapsedSeconds || 0)}経過 / ${bytes(status.scannedBytes || 0)}`
         : status.running ? 'ドライブを選んでスキャンできます' : '容量タブを開くと起動します';
       byId('storageLastScan').textContent = status.lastScanAt ? dateTime(status.lastScanAt) : '--';
-      byId('storageLastScanDetail').textContent = status.rootPath ? `対象 ${status.rootPath}` : 'まだスキャンしていません';
+      byId('storageLastScanDetail').textContent = status.rootPath ? `対象 ${status.rootPath}` : status.lastScanAt ? '保存済みのスキャン結果' : 'まだスキャンしていません';
       byId('storageCacheSize').textContent = status.lastScanBytes != null ? bytes(status.lastScanBytes) : '--';
       byId('storageCacheDetail').textContent = status.skipped ? `読めなかった項目 ${status.skipped}` : '前回スキャンで確認できた合計';
-      byId('storageDiff').textContent = '比較は画面内で';
-      byId('storageDiffDetail').textContent = '同じ場所を再スキャンすると差分が表示されます';
+      byId('storageDiff').textContent = status.deltaBytes == null ? '比較記録なし' : `${status.deltaBytes >= 0 ? '+' : '−'}${bytes(Math.abs(status.deltaBytes))}`;
+      byId('storageDiffDetail').textContent = status.drives?.[0]?.total ? `スキャンしたドライブの空き ${bytes(status.drives[0].free)} / ${bytes(status.drives[0].total)}` : '同じ場所の前回スキャンとの比較';
     } catch (error) {
       byId('storageState').textContent = '確認できません';
       byId('storageStateDetail').textContent = error.message;

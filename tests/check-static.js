@@ -24,6 +24,7 @@ function fail(message) {
 
 function walk(dir, filter, list = []) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (entry.isDirectory() && ['.git', '_scratch', '_archive', 'dist', 'node_modules'].includes(entry.name)) continue;
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) walk(full, filter, list);
     else if (filter(full)) list.push(full);

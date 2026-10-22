@@ -49,6 +49,9 @@ const DEFAULT_CONFIG = Object.freeze({
   retentionDays: 0,
   appCategoryMap: {},
   lanAllowedNetworks: [],
+  mobileShowApps: false,
+  mobileService: false,
+  idleWatts: 60,
 });
 
 function numberInRange(value, fallback, min, max) {
@@ -129,6 +132,9 @@ function normalizeConfig(source = {}) {
     retentionDays: integerInRange(source.retentionDays, DEFAULT_CONFIG.retentionDays, 0, 3650),
     appCategoryMap: categoryMap(source.appCategoryMap, DEFAULT_CONFIG.appCategoryMap),
     lanAllowedNetworks: normalizeNetworkList(source.lanAllowedNetworks).map((network) => network.cidr),
+    mobileShowApps: booleanValue(source.mobileShowApps, false),
+    mobileService: booleanValue(source.mobileService, false),
+    idleWatts: numberInRange(source.idleWatts, 60, 10, 300),
   };
 }
 

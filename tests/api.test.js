@@ -14,7 +14,10 @@ const { after, before, describe, it } = require('node:test');
 const { createFixture } = require('./fixtures');
 
 const root = path.resolve(__dirname, '..');
-const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pc-dashboard-tests-'));
+const scratch = path.join(root, '_scratch'); fs.mkdirSync(scratch, { recursive: true });
+process.env.TEMP = scratch; process.env.TMP = scratch;
+const workDir = fs.mkdtempSync(path.join(scratch, 'pc-dashboard-tests-'));
+const adminTokens = new Map();
 let portCursor = 19500 + Math.floor(Math.random() * 300);
 
 function request(port, pathname, options = {}) {
@@ -24,7 +27,7 @@ function request(port, pathname, options = {}) {
       port,
       path: pathname,
       method: options.method || 'GET',
-      headers: options.headers || {},
+      headers: { ...(adminTokens.has(port) && !options.noAuth ? { 'X-PC-Admin-Token': adminTokens.get(port) } : {}), ...(options.body ? { 'Content-Length': Buffer.byteLength(options.body) } : {}), ...options.headers },
     };
     const req = http.request(requestOptions, (response) => {
       const chunks = [];
@@ -65,6 +68,7 @@ async function withServer(scenario, run, options = {}) {
       PC_POWER_CONFIG: fixture.configPath,
       PC_POWER_LOG_DIR: path.join(dir, 'logs'),
       PC_POWER_PORT: String(port),
+      PC_POWER_PID: path.join(dir, 'dashboard.pid'),
       PC_POWER_READONLY_PORT: String(readOnlyPort),
       PC_POWER_HOST: options.host || '127.0.0.1',
       PC_POWER_NO_BROWSER: '1',
@@ -74,6 +78,7 @@ async function withServer(scenario, run, options = {}) {
   try {
     await waitForServer(port);
     await waitForServer(readOnlyPort);
+    adminTokens.set(port, JSON.parse((await request(port, '/api/admin-session')).body).token);
     await run(port, fixture, readOnlyPort);
   } finally {
     child.kill('SIGTERM');
@@ -97,10 +102,32 @@ async function history(port, query = 'range=today') {
 }
 
 after(() => {
-  try { fs.rmSync(workDir, { recursive: true, force: true }); } catch (_) {}
+  const archive = path.resolve(root, '../_archive/PC-Local-Dashboard-tests');
+  fs.mkdirSync(archive, { recursive: true });
+  try { fs.renameSync(workDir, path.join(archive, path.basename(workDir))); } catch (_) {}
 });
 
 describe('リバースプロキシ用の読取専用入口', () => {
+  it('全変更メソッド・管理GET・偽装ヘッダーを拒否し、静的ファイルからも情報を漏らさない', async () => {
+    await withServer('readonly-method-matrix', async (port, fixture, reader) => {
+      for (const method of ['POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']) {
+        for (const route of ['/api/settings', '/api/restart', '/api/open-storage', '/api/clear-storage-cache', '/api/clear-power-history', '/api/delete-range']) {
+          const response = await request(reader, route, { method, body: '{}', headers: { Host: '127.0.0.1', Forwarded: 'for=127.0.0.1', 'X-Forwarded-For': '127.0.0.1', 'Tailscale-User-Login': 'test@example.invalid' } });
+          assert.equal(response.statusCode, 403, `${method} ${route}`);
+        }
+      }
+      for (const route of ['/api/admin-session', '/api/backup/db', '/api/logs', '/api/export', '/api/export.json', '/api/open-storage']) assert.equal((await request(reader, route)).statusCode, 403, route);
+      for (const route of ['/../server.js', '/%2e%2e/%2e%2e/server.js', '/js/../../config.json']) {
+        const response = await request(reader, route); assert.notEqual(response.statusCode, 200, route); assert.ok(!response.body.includes(fixture.dbPath));
+      }
+      const config = JSON.parse((await request(reader, '/api/settings')).body);
+      assert.equal(config.appCategoryMap, undefined); assert.equal(config.lanAllowedNetworks, undefined);
+      const html = await request(reader, '/'); assert.ok(!html.body.includes('href="/api/backup/db"'));
+      assert.equal((await request(port, '/api/settings', { method: 'POST', noAuth: true, body: '{}' })).statusCode, 403);
+      assert.equal((await request(port, '/api/backup/db', { noAuth: true })).statusCode, 403);
+      assert.equal((await request(port, '/api/settings', { method: 'POST', body: '{}' })).statusCode, 200);
+    });
+  });
   it('localhost 経由でも閲覧権限に固定し、管理APIとDBバックアップを拒否する', async () => {
     await withServer('readonly-gateway', async (_adminPort, _fixture, readOnlyPort) => {
       const access = await request(readOnlyPort, '/api/access-info');

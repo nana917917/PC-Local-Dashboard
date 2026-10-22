@@ -8,6 +8,7 @@ $pidPath = Join-Path $installDir 'app\dashboard.pid'
 $storagePidPath = Join-Path $installDir 'app\storage-map\storage-map.pid'
 
 Remove-Item -LiteralPath $startupShortcut -Force -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath (Join-Path ([Environment]::GetFolderPath('Startup')) 'PC Local Dashboard スマホ閲覧.lnk') -Force -ErrorAction SilentlyContinue
 Remove-Item -LiteralPath $desktopShortcut -Force -ErrorAction SilentlyContinue
 Remove-Item -LiteralPath (Join-Path ([Environment]::GetFolderPath('Startup')) 'PC電気代自動記録.lnk') -Force -ErrorAction SilentlyContinue
 Remove-Item -LiteralPath (Join-Path ([Environment]::GetFolderPath('Desktop')) 'PC電気代を見る.lnk') -Force -ErrorAction SilentlyContinue

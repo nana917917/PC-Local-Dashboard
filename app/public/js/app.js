@@ -1,6 +1,6 @@
 // 画面全体の起動と、タブ・期間・更新タイマーの管理。
 
-import { getJson, download } from './api.js';
+import { getJson, download, setAdminToken, cancelRequests } from './api.js';
 import { dateTime, escapeHtml, granularityLabel, money, percent, watts } from './format.js';
 import { createHomeView } from './views/home.js';
 import { createHistoryView } from './views/history.js';
@@ -33,7 +33,20 @@ const state = {
   timers: { summary: null, realtime: null, system: null, storage: null },
   loadToken: 0,
   firstSummaryLoaded: false,
+  lastReceivedAt: null,
+  retryAfter: 0,
 };
+
+function connectionError(error) {
+  if (error.name === 'AbortError') return;
+  if (error.status) { helpers.setStatus(error.message, 'stale'); return; }
+  state.retryAfter = Date.now() + 30000;
+  byId('homeHeading').textContent = 'PCに接続できません';
+  byId('currentWatts').innerHTML = '--<small>W</small>';
+  byId('homeCpu').textContent = '--'; byId('homeGpu').textContent = '--';
+  byId('currentDetail').textContent = state.lastReceivedAt ? `最終取得 ${dateTime(state.lastReceivedAt)}` : 'まだ取得できていません';
+  helpers.setStatus('PC停止・スリープ・ネットワーク・サーバー停止の可能性があります。30秒後に再確認します。', 'error');
+}
 
 const helpers = {
   setStatus(text, type = '') {
@@ -104,30 +117,33 @@ const settingsView = createSettingsView(state, helpers);
 // ---------------------------------------------------------------- loaders
 
 async function loadSummary() {
+  if (document.hidden || Date.now() < state.retryAfter) return;
   const token = state.loadToken;
   try {
-    const params = { range: state.range, light: 1 };
-    if (state.range === 'custom') {
+    const params = { range: state.view === 'home' ? 'today' : state.range, light: 1 };
+    if (params.range === 'custom') {
       params.from = state.customFrom;
       params.to = state.customTo;
     }
     const data = await getJson('/api/summary', params);
     if (token !== state.loadToken) return;
     state.summary = data;
+    state.lastReceivedAt = Date.now(); state.retryAfter = 0;
     homeView.renderSummary(data);
     state.firstSummaryLoaded = true;
   } catch (error) {
-    helpers.setStatus(`集計を取得できませんでした: ${error.message}`, 'error');
+    connectionError(error);
   }
 }
 
 async function loadRealtime() {
-  if (state.view !== 'home' || document.hidden) return;
+  if (state.view !== 'home' || document.hidden || Date.now() < state.retryAfter) return;
   try {
     const data = await getJson('/api/realtime', { minutes: state.liveMinutes });
     state.realtime = data;
+    state.lastReceivedAt = Date.now();
     homeView.renderRealtime(data);
-  } catch (_) {}
+  } catch (error) { connectionError(error); }
 }
 
 async function loadHistory() {
@@ -136,7 +152,7 @@ async function loadHistory() {
     await historyView.load();
     if (token !== state.loadToken) return;
   } catch (error) {
-    helpers.setStatus(`履歴を取得できませんでした: ${error.message}`, 'error');
+    connectionError(error);
   }
 }
 
@@ -144,18 +160,29 @@ async function loadSessions() {
   try {
     await sessionsView.load();
   } catch (error) {
+    if (error.name === 'AbortError') return;
     byId('sessionNote').textContent = `セッションを取得できませんでした: ${error.message}`;
   }
 }
 
 async function loadSystem() {
-  if (document.hidden) return;
+  if (document.hidden || Date.now() < state.retryAfter) return;
   try {
+    if (state.view === 'home') { homeView.renderSystem(await getJson('/api/system', { brief: 1 })); return; }
     await systemView.load();
     homeView.renderSystem(state.system);
   } catch (error) {
+    if (error.name === 'AbortError') return;
     byId('systemUpdated').textContent = `PC状態を取得できませんでした: ${error.message}`;
   }
+}
+
+async function loadActivity() {
+  if (document.hidden || !['home', 'sessions'].includes(state.view) || Date.now() < state.retryAfter) return;
+  try {
+    const data = await getJson('/api/activity', { days: state.view === 'home' ? 7 : state.sessionDays });
+    homeView.renderActivity(data); sessionsView.renderActivity(data);
+  } catch (error) { if (error.name !== 'AbortError') byId('activityNote').textContent = error.message; }
 }
 
 // ---------------------------------------------------------------- views
@@ -163,6 +190,8 @@ async function loadSystem() {
 function selectView(view) {
   if (!['home', 'history', 'sessions', 'system', 'storage'].includes(view)) view = 'home';
   state.view = view;
+  state.loadToken += 1;
+  cancelRequests();
   document.body.dataset.view = view;
   try { localStorage.setItem('pc-dashboard-view', view); } catch (_) {}
   for (const button of document.querySelectorAll('[data-view]')) {
@@ -177,12 +206,14 @@ function selectView(view) {
   state.timers.system = null;
   clearInterval(state.timers.storage);
   state.timers.storage = null;
+  clearInterval(state.timers.activity);
   homeView.hideLiveTooltip();
 
   if (view === 'home') { loadSummary(); loadRealtime(); }
   if (view === 'history') { loadSummary(); loadHistory(); }
   if (view === 'sessions') loadSessions();
-  if (view === 'home') { loadSystem(); state.timers.system = setInterval(loadSystem, 15000); }
+  if (view === 'sessions' || view === 'home') { loadActivity(); state.timers.activity = setInterval(loadActivity, 120000); }
+  if (view === 'home') { loadSystem(); state.timers.system = setInterval(loadSystem, 5000); }
   if (view === 'system') { loadSystem(); state.timers.system = setInterval(loadSystem, 5000); }
   if (view === 'storage') {
     storageView.open();
@@ -258,6 +289,7 @@ for (const button of document.querySelectorAll('[data-days]')) {
     state.sessionDays = Number(button.dataset.days);
     for (const item of document.querySelectorAll('[data-days]')) item.classList.toggle('active', item === button);
     loadSessions();
+    loadActivity();
   });
 }
 for (const button of document.querySelectorAll('[data-settings-view]')) {
@@ -290,8 +322,10 @@ byId('clearPowerData').addEventListener('click', () => settingsView.clearPowerDa
 byId('deleteRange').addEventListener('click', () => settingsView.deleteRange().catch((error) => alert(error.message)));
 byId('restartDashboard').addEventListener('click', () => settingsView.restartDashboard().catch((error) => alert(error.message)));
 byId('reloadLogs').addEventListener('click', () => settingsView.loadLogs());
+byId('backupDb').addEventListener('click', (event) => { event.preventDefault(); download('/api/backup/db').catch((error) => alert(error.message)); });
 byId('lanAccess').addEventListener('change', () => { byId('lanKeepAlive').disabled = !byId('lanAccess').checked; });
 byId('helpButton').addEventListener('click', () => byId('helpDialog').showModal());
+byId('otherHelp').addEventListener('click', () => byId('helpDialog').showModal());
 byId('closeHelp').addEventListener('click', () => byId('helpDialog').close());
 
 window.addEventListener('resize', () => {
@@ -325,7 +359,9 @@ async function start() {
     const [access, config] = await Promise.all([getJson('/api/access-info'), getJson('/api/settings')]);
     state.access = access;
     state.config = config;
-    if (config.defaultRange) selectRange(config.defaultRange);
+    if (config.defaultRange) state.range = config.defaultRange;
+    document.body.classList.toggle('read-only', !access.canWrite);
+    if (access.canWrite) setAdminToken((await getJson('/api/admin-session')).token);
     byId('lanChip').classList.toggle('hidden', !access.lanAccess);
     if (access.lanAccess) byId('lanChip').textContent = 'LAN公開中（スマホは読み取り専用）';
     if (!access.canWrite) {
@@ -338,19 +374,14 @@ async function start() {
 
   let initialView = 'home';
   try { initialView = localStorage.getItem('pc-dashboard-view') || 'home'; } catch (_) {}
-  selectView(initialView);
-  selectRange(state.range);
   homeView.renderLoading();
-  await loadSummary();
-  loadRealtime();
-  // 履歴タブの重い集計は、概要の表示を待たせずに裏で読み込む
-  loadHistory().catch(() => {});
+  selectView(initialView);
 
   const interval = Math.max(2, Number(state.config?.updateIntervalSeconds || 2)) * 1000;
   state.timers.realtime = setInterval(loadRealtime, interval);
   state.timers.summary = setInterval(() => {
     if (document.hidden) return;
-    if (state.view === 'home' || state.view === 'history') loadSummary();
+    if (state.view === 'home') loadSummary();
   }, 15000);
   setInterval(() => { if (!document.hidden) fetch('/api/ping', { cache: 'no-store' }).catch(() => {}); }, 30000);
 

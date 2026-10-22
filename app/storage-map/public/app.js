@@ -386,7 +386,7 @@ async function startScan() {
 async function pollStatus() {
   try {
     const status = await json('/api/status');
-    byId('progressText').textContent = `${integer.format(status.scannedFolders)}フォルダ・${integer.format(status.scannedFiles)}ファイル・${formatBytes(status.scannedBytes)}`;
+    byId('progressText').textContent = `${integer.format(status.scannedFolders)}フォルダ・${integer.format(status.scannedFiles)}ファイル・${formatBytes(status.scannedBytes)}・経過 ${Math.floor((Date.now() - status.startedAt) / 1000)}秒`;
     byId('currentPath').textContent = status.currentPath || '';
     if (status.status === 'ready') {
       clearInterval(state.polling);

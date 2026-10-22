@@ -5,7 +5,7 @@ import { bytes, dateTime, escapeHtml, integer } from '../format.js';
 
 const byId = (id) => document.getElementById(id);
 const CALC_FIELDS = ['electricityRate', 'sensorFactor', 'wallCalibration', 'baseWatts', 'monitorWatts', 'monthlyBudget'];
-const DISPLAY_FIELDS = ['defaultRange', 'displayUnit', 'updateIntervalSeconds', 'thresholdWatts'];
+const DISPLAY_FIELDS = ['defaultRange', 'displayUnit', 'updateIntervalSeconds', 'thresholdWatts', 'idleWatts'];
 
 export function createSettingsView(state, helpers) {
   let access = null;
@@ -39,6 +39,8 @@ export function createSettingsView(state, helpers) {
       .map(([name, category]) => `${name} = ${category}`)
       .join('\n');
     byId('lanAccess').checked = Boolean(config.lanAccess);
+    byId('mobileService').checked = Boolean(config.mobileService);
+    byId('mobileShowApps').checked = Boolean(config.mobileShowApps);
     byId('lanKeepAlive').checked = Boolean(config.lanKeepAlive);
     byId('lanKeepAlive').disabled = !config.lanAccess;
     byId('lanAllowedNetworks').value = (config.lanAllowedNetworks || []).join('\n');
@@ -115,6 +117,8 @@ export function createSettingsView(state, helpers) {
     payload.gameKeywords = byId('gameKeywords').value;
     payload.appCategoryMap = byId('appCategoryMap').value;
     payload.lanAccess = byId('lanAccess').checked;
+    payload.mobileService = byId('mobileService').checked;
+    payload.mobileShowApps = byId('mobileShowApps').checked;
     payload.lanKeepAlive = byId('lanKeepAlive').checked;
     payload.lanAllowedNetworks = byId('lanAllowedNetworks').value;
     const result = await postJson('/api/settings', payload);

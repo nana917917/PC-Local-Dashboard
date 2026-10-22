@@ -98,7 +98,17 @@ async function gpuStatus() {
   };
 }
 
+let driveCache = { at: 0, value: null };
+let drivePending = null;
 async function driveStatus() {
+  if (driveCache.value && Date.now() - driveCache.at < 120000) return driveCache.value;
+  if (drivePending) return drivePending;
+  drivePending = readDriveStatus();
+  try { const value = await drivePending; driveCache = { at: Date.now(), value }; return value; }
+  finally { drivePending = null; }
+}
+
+async function readDriveStatus() {
   if (process.platform !== 'win32') {
     try {
       const stat = fs.statfsSync(path.parse(process.cwd()).root);
@@ -267,6 +277,8 @@ async function systemPayload({ db, config, range = '15m' }) {
       text: `${(totalMemory / 1024 ** 3).toFixed(1)} GB中 ${((totalMemory - freeMemory) / 1024 ** 3).toFixed(1)} GB使用`,
       source: 'Windowsのメモリ情報', historyKey: usage.availability.ram?.available ? 'ram' : null,
     }),
+    item({ key: 'gpu_power', label: 'GPU電力', group: 'gpu', value: gpu.powerWatts ?? null, unit: 'W', status: gpu.powerWatts != null ? 'ok' : 'unavailable', source: 'nvidia-smi' }),
+    item({ key: 'vram', label: 'VRAM', group: 'gpu', value: gpu.memoryUsedMb ?? null, unit: 'MB', text: gpu.memoryTotalMb != null ? `${gpu.memoryUsedMb} / ${gpu.memoryTotalMb} MB` : '未取得', status: gpu.memoryUsedMb != null ? 'ok' : 'unavailable', source: 'nvidia-smi' }),
     item({
       key: 'cpu_temperature', label: 'CPU温度', group: 'temperature', status: 'unsupported',
       text: '未対応', note: 'CPU温度はWindows標準の機能では取得できません（対応ツールが未導入です）。',

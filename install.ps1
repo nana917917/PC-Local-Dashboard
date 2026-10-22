@@ -27,6 +27,14 @@ trap {
 $installDir = Join-Path $env:LOCALAPPDATA 'PCPowerHistory'
 $appDir = Join-Path $installDir 'app'
 
+# 既存の記録エンジンがある更新では、ダウンロードや記録停止を行わずコードだけを更新する。
+if ((Test-Path -LiteralPath (Join-Path $appDir 'WattSeal.exe')) -and (Test-Path -LiteralPath (Join-Path $appDir 'server.js'))) {
+    & (Join-Path $sourceDir 'tools\update-app.ps1') -TargetRoot $installDir -RegisterStartup
+    $existingUninstall = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\PCLocalDashboard'
+    if (Test-Path -LiteralPath $existingUninstall) { Set-ItemProperty -Path $existingUninstall -Name DisplayVersion -Value '0.13.0' }
+    exit 0
+}
+
 function Stop-DashboardProcess {
     $pidPath = Join-Path $appDir 'dashboard.pid'
     if (-not (Test-Path -LiteralPath $pidPath)) {
@@ -268,6 +276,13 @@ $startupShortcut.Arguments = '"' + (Join-Path $appDir 'background.vbs') + '"'
 $startupShortcut.WorkingDirectory = $appDir
 $startupShortcut.Description = 'PC消費電力を自動記録します'
 $startupShortcut.Save()
+
+$viewerShortcut = $shell.CreateShortcut((Join-Path $startupDir 'PC Local Dashboard スマホ閲覧.lnk'))
+$viewerShortcut.TargetPath = "$env:SystemRoot\System32\wscript.exe"
+$viewerShortcut.Arguments = '"' + (Join-Path $appDir 'viewer.vbs') + '"'
+$viewerShortcut.WorkingDirectory = $appDir
+$viewerShortcut.Description = '設定で有効な場合だけスマホ閲覧サービスを起動'
+$viewerShortcut.Save()
 
 $desktopDir = [Environment]::GetFolderPath('Desktop')
 Remove-Item -LiteralPath (Join-Path $desktopDir 'PC電気代を見る.lnk') -Force -ErrorAction SilentlyContinue

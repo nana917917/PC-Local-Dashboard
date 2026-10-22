@@ -13,7 +13,7 @@ export function createSystemView(state) {
       byId('systemItems').innerHTML = '<p class="muted">PCの状態を取得しています…</p>';
     }
     state.system = await getJson('/api/system', { range: state.systemRange });
-    render(state.system);
+    if (state.view === 'system') render(state.system);
   }
 
   function render(data) {

@@ -1,6 +1,7 @@
 setup-log.txt
 *.zip
 dist/
+_scratch/
 app/WattSeal.exe
 app/power_monitoring.db*
 app/dashboard.pid

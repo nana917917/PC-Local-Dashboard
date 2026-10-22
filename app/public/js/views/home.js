@@ -29,9 +29,10 @@ export function createHomeView(state, helpers) {
     const unit = config.displayUnit || 'kwh';
 
     byId('homeRangeLabel').textContent = `${data.label}（${granularityLabel(data.granularity)}）`;
-    byId('homeSubheading').textContent = `${data.label} · 電力・料金は推定値`;
+    byId('homeSubheading').textContent = '今日の記録と現在のPC負荷';
 
     const isFresh = current.watts != null && current.reason === 'fresh';
+    byId('homeHeading').textContent = isFresh ? 'PC稼働中' : 'PC稼働中・電力の記録待ち';
     // 古い記録や時間平均は「現在値」ではないため、大きな現在値欄には出さない。
     byId('currentWatts').innerHTML = !isFresh ? '--<small>W</small>' : `${watts(current.watts)}<small>W</small>`;
     if (current.watts == null) {
@@ -41,7 +42,7 @@ export function createHomeView(state, helpers) {
     } else if (current.reason === 'hourly-rollup') {
       byId('currentDetail').textContent = `最新は1時間平均（${dateTime(current.timestamp)}）`;
     } else {
-      byId('currentDetail').textContent = `古い記録（最終 ${dateTime(current.timestamp)}）`;
+      byId('currentDetail').textContent = `最終記録 ${dateTime(current.timestamp, { short: true })}`;
     }
     byId('currentHourlyCost').textContent = !isFresh
       ? '1時間続けた場合: --'
@@ -50,13 +51,10 @@ export function createHomeView(state, helpers) {
     byId('periodCostLabel').textContent = `${data.label}の推定料金`;
     byId('periodCost').innerHTML = `${money(totals.cost)}<small>円</small>`;
     byId('periodCostDetail').textContent = `単価 ${config.electricityRate ?? '--'}円/kWh・推定値`;
-    byId('periodEnergy').innerHTML = unit === 'wh'
-      ? `${integer((totals.kwh ?? 0) * 1000)}<small>Wh</small>`
-      : `${(totals.kwh ?? 0).toFixed(3)}<small>kWh</small>`;
-    byId('periodEnergyDetail').textContent = `平均 ${watts(totals.averageWatts)} W`;
-    byId('periodPeak').textContent = totals.maxWatts == null
-      ? '最大 -- W（1時間平均のみの区間は出しません）'
-      : `最大 ${watts(totals.maxWatts)} W${totals.maxWattsPartial ? '（1秒記録のある区間）' : ''}`;
+    byId('periodEnergy').innerHTML = `${money(data.quickStats?.monthToDate?.cost ?? 0)}<small>円</small>`;
+    byId('periodEnergyDetail').textContent = `${energy(data.quickStats?.monthToDate?.kwh || 0)}・今月の記録`;
+    byId('periodPeak').textContent = data.quickStats?.monthProjection
+      ? `月末の目安 約${money(data.quickStats.monthProjection.cost, 0)}円` : '月末予測は記録不足';
     byId('activeTime').textContent = duration(totals.activeSeconds);
     byId('activeTimeDetail').textContent = totals.activeSecondsEstimated
       ? '1時間平均の記録を含むため概算です'
@@ -94,6 +92,9 @@ export function createHomeView(state, helpers) {
       } else {
         byId('monthProjectionDetail').textContent = `${energy(projection.kwh, unit)} の見込み（目安未設定）`;
       }
+    } else {
+      byId('monthProjection').textContent = '記録不足';
+      byId('monthProjectionDetail').textContent = '2日以上・3時間以上の記録から予測します';
     }
 
     const peak = data.peak?.cost;
@@ -133,6 +134,13 @@ export function createHomeView(state, helpers) {
   }
 
   function renderRealtime(data) {
+    if (data.current) {
+      const current = data.current;
+      const fresh = current.reason === 'fresh' && current.watts != null;
+      byId('currentWatts').innerHTML = fresh ? `${watts(current.watts)}<small>W</small>` : '--<small>W</small>';
+      byId('currentDetail').textContent = fresh ? `取得 ${dateTime(current.timestamp, { timeOnly: true })}` : current.timestamp ? `最終記録 ${dateTime(current.timestamp, { short: true })}` : '電力の記録待ち';
+      byId('homeHeading').textContent = fresh ? 'PC稼働中' : 'PC稼働中・電力の記録待ち';
+    }
     const point = data.leaders?.application;
     const component = data.leaders?.component;
     byId('liveApplication').textContent = point?.name || '--';
@@ -156,6 +164,7 @@ export function createHomeView(state, helpers) {
       xLabel: (item) => dateTime(item.timestamp, { timeOnly: true }),
     });
     byId('liveChartEmpty').classList.toggle('hidden', Boolean(state.liveModel));
+    byId('liveStatistics').textContent = `平均 ${watts(data.averageWatts)} W · 最大 ${watts(data.maxWatts)} W · 最小 ${watts(data.minWatts)} W`;
     byId('liveChartNote').textContent = (data.points || []).length
       ? `直近${data.minutes}分の記録です。線が途切れている時間は、PC停止・スリープ・計測停止の可能性があります。`
       : '直近の記録がありません。WattSealが動作しているか「PC状態」タブで確認できます。';
@@ -166,7 +175,7 @@ export function createHomeView(state, helpers) {
     const gpu = data?.gpu?.usagePercent;
     const ram = data?.ram;
     byId('homeCpu').textContent = Number.isFinite(cpu) ? `${Math.round(cpu)}%` : '計測中…';
-    byId('homeGpu').textContent = Number.isFinite(gpu) ? `${Math.round(gpu)}%` : '未取得';
+    byId('homeGpu').textContent = Number.isFinite(gpu) ? `${Math.round(gpu)}%` : data?.gpu?.status === 'pending' ? '取得中…' : '未取得';
     byId('homeMemory').textContent = ram?.totalBytes
       ? `${(ram.usedBytes / 1024 ** 3).toFixed(1)} / ${(ram.totalBytes / 1024 ** 3).toFixed(1)} GB`
       : '未取得';
@@ -175,10 +184,16 @@ export function createHomeView(state, helpers) {
       : 'PC状態の取得待ち';
   }
 
+  function renderActivity(data) {
+    byId('homeIdle').textContent = duration(data.today?.idleSeconds || 0);
+    byId('homeIdleCost').textContent = `約${money(data.today?.idleCost || 0)}円・${energy(data.today?.idleKwh || 0)}`;
+  }
+
   return {
     renderSummary,
     renderRealtime,
     renderSystem,
+    renderActivity,
     renderLoading,
     hideLiveTooltip: () => byId('liveTooltip').classList.add('hidden'),
   };

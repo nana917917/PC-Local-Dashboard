@@ -13,7 +13,7 @@ const PUBLIC_DIR = path.join(APP_DIR, 'public');
 const DATA_DIR = process.env.PC_STORAGE_DATA || path.join(APP_DIR, 'data');
 const RESULT_PATH = path.join(DATA_DIR, 'last-scan.json');
 const resultStore = createResultStore(DATA_DIR);
-const PID_PATH = path.join(APP_DIR, 'storage-map.pid');
+const PID_PATH = process.env.PC_STORAGE_PID || path.join(APP_DIR, 'storage-map.pid');
 const POWER_DASHBOARD_PATH = path.resolve(APP_DIR, '..', 'dashboard.vbs');
 const HOST = process.env.PC_STORAGE_HOST || '127.0.0.1';
 const LOCAL_HOST = '127.0.0.1';
@@ -61,10 +61,20 @@ function saveLastResult(result) {
 
 function buildComparison(previous, current) {
   if (!previous || normalizeForCompare(previous.rootPath) !== normalizeForCompare(current.rootPath)) return null;
-  const previousItems = new Map((previous.largest || []).filter((item) => item.kind === 'folder').map((item) => [normalizeForCompare(item.path), item]));
-  const changes = (current.largest || [])
-    .filter((item) => item.kind === 'folder')
-    .map((item) => ({ name: item.name, path: item.path, before: Number(previousItems.get(normalizeForCompare(item.path))?.size || 0), after: Number(item.size || 0) }))
+  const folders = (result) => {
+    const items = new Map();
+    const queue = (result.tree?.children || []).map((node) => ({ node, depth: 1 }));
+    while (queue.length) {
+      const { node, depth } = queue.pop();
+      if (!node.inaccessible) items.set(normalizeForCompare(node.path), node);
+      if (depth < 3) queue.push(...(node.children || []).map((child) => ({ node: child, depth: depth + 1 })));
+    }
+    return items;
+  };
+  const previousItems = folders(previous);
+  const currentItems = folders(current);
+  const changes = [...new Set([...previousItems.keys(), ...currentItems.keys()])]
+    .map((key) => ({ name: (currentItems.get(key) || previousItems.get(key)).name, path: (currentItems.get(key) || previousItems.get(key)).path, before: Number(previousItems.get(key)?.size || 0), after: Number(currentItems.get(key)?.size || 0) }))
     .map((item) => ({ ...item, delta: item.after - item.before }))
     .filter((item) => Math.abs(item.delta) >= 1024 * 1024)
     .sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta))
@@ -78,6 +88,7 @@ function buildComparison(previous, current) {
   })).sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta));
   return {
     previousFinishedAt: previous.finishedAt,
+    partial: Boolean(previous.summary?.skipped || current.summary?.skipped),
     totalDelta: Number(current.summary.scannedBytes || 0) - Number(previous.summary?.scannedBytes || 0),
     changes,
     categories,

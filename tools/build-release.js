@@ -13,6 +13,7 @@ const { execFileSync } = require('node:child_process');
 
 const root = path.resolve(__dirname, '..');
 const version = fs.readFileSync(path.join(root, 'VERSION'), 'utf8').trim();
+if (!/^\d+\.\d+\.\d+(?:-[a-z0-9.-]+)?$/i.test(version)) throw new Error('VERSIONの形式が正しくありません。');
 const releaseName = `PC-Local-Dashboard-v${version}`;
 const distDir = path.join(root, 'dist');
 const stageDir = path.join(distDir, releaseName);
@@ -71,7 +72,10 @@ function listFiles(dir, base = dir) {
 function main() {
   fs.mkdirSync(distDir, { recursive: true });
   // 前回のビルド結果が残っていると古いファイルが混入するため、作り直す
-  if (fs.existsSync(stageDir)) fs.rmSync(stageDir, { recursive: true, force: true });
+  if (fs.existsSync(stageDir)) {
+    const archive = path.join(root, '_scratch', `previous-build-${Date.now()}`);
+    fs.mkdirSync(path.dirname(archive), { recursive: true }); fs.renameSync(stageDir, archive);
+  }
   fs.mkdirSync(stageDir, { recursive: true });
   console.log(`配布物を作成します: ${releaseName}`);
   for (const item of ITEMS) {
@@ -97,10 +101,13 @@ function main() {
   console.log(' 混入チェック: OK（DB・ログ・WattSeal・PID・秘密情報なし）');
 
   if (process.argv.includes('--zip')) {
-    if (fs.existsSync(zipPath)) fs.rmSync(zipPath);
+    if (fs.existsSync(zipPath)) {
+      const archive = path.join(root, '_scratch', `previous-build-${Date.now()}.zip`);
+      fs.mkdirSync(path.dirname(archive), { recursive: true }); fs.renameSync(zipPath, archive);
+    }
     execFileSync('powershell.exe', [
       '-NoLogo', '-NoProfile', '-Command',
-      `Compress-Archive -LiteralPath '${stageDir}' -DestinationPath '${zipPath}' -CompressionLevel Optimal`,
+      `[void][System.Reflection.Assembly]::LoadWithPartialName('System.IO.Compression.FileSystem'); [System.IO.Compression.ZipFile]::CreateFromDirectory('${stageDir.replace(/'/g, "''")}', '${zipPath.replace(/'/g, "''")}', [System.IO.Compression.CompressionLevel]::Optimal, $true)`,
     ], { stdio: 'inherit' });
     const size = fs.statSync(zipPath).size;
     console.log(` ZIP: ${zipPath}（${(size / 1024).toFixed(1)} KB）`);

@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
-  <meta name="description" content="PCの電力・電気代・容量・状態を、このPCの中だけで確認するローカルダッシュボード">
+  <meta name="description" content="PCの電力・電気代・使用履歴・状態を確認するダッシュボード">
   <title>PC Local Dashboard</title>
   <link rel="icon" href="/icon.svg" type="image/svg+xml">
   <link rel="manifest" href="/manifest.webmanifest">
@@ -55,19 +55,19 @@
     </div>
 
     <nav id="mainTabs" class="main-tabs" aria-label="画面">
-      <button data-view="home" class="active">概要</button>
-      <button data-view="history">履歴・料金</button>
-      <button data-view="sessions">セッション</button>
+      <button data-view="home" class="active">ホーム</button>
+      <button data-view="history">電力・料金</button>
+      <button data-view="sessions">使用状況</button>
       <button data-view="system">PC状態</button>
-      <button data-view="storage">容量</button>
+      <button data-view="storage"><span class="desktop-label">ストレージ</span><span class="mobile-label">その他</span></button>
     </nav>
 
     <!-- ============================ 概要 ============================ -->
     <section id="homeView" class="view active">
       <div class="view-intro">
         <div>
-          <p class="eyebrow">まず見る</p>
-          <h2 id="homeHeading">電力と料金</h2>
+          <p class="eyebrow">現在のPC</p>
+          <h2 id="homeHeading">接続しています</h2>
           <p id="homeSubheading" class="muted">現在の状態と、選択した期間の料金を表示します。</p>
         </div>
         <span id="homeRangeLabel" class="chip muted">今日</span>
@@ -87,10 +87,10 @@
           <em id="comparisonInline" class="subtle">比較: --</em>
         </article>
         <article class="metric">
-          <span>推定電力量</span>
-          <strong id="periodEnergy">--<small>kWh</small></strong>
-          <em id="periodEnergyDetail">平均 -- W</em>
-          <em id="periodPeak" class="subtle">最大 -- W</em>
+          <span>今月の推定料金</span>
+          <strong id="periodEnergy">--<small>円</small></strong>
+          <em id="periodEnergyDetail">今月の記録から集計</em>
+          <em id="periodPeak" class="subtle">--</em>
         </article>
         <article class="metric">
           <span>記録された使用時間</span>
@@ -107,7 +107,8 @@
         <small id="homeSensorsUpdated">PC状態の取得待ち</small>
       </section>
 
-      <section class="panel">
+      <details class="panel home-analysis">
+        <summary>今日の内訳と比較</summary>
         <div class="panel-heading">
           <div><h2>使用状況</h2></div>
           <span class="muted">詳細は「履歴・料金」タブへ</span>
@@ -118,13 +119,14 @@
           <article><span>今月の着地予測</span><strong id="monthProjection">--</strong><small id="monthProjectionDetail">現在のペース</small></article>
           <article><span>もっとも電力を使った時間</span><strong id="peakBucket">--</strong><small id="peakBucketDetail">集計中</small></article>
         </div>
-      </section>
+        <div class="home-daily"><span>今日の低負荷（推定）</span><strong id="homeIdle">--</strong><span id="homeIdleCost">--</span></div>
+      </details>
 
-      <section class="panel">
+      <section class="panel" id="homeTrend">
         <div class="panel-heading">
           <div><p class="eyebrow">POWER TREND</p><h2>直近の電力</h2></div>
           <div class="segmented" id="liveMinutes">
-            <button data-minutes="5">5分</button><button data-minutes="15" class="active">15分</button><button data-minutes="60">60分</button>
+            <button data-minutes="5">5分</button><button data-minutes="15" class="active">15分</button><button data-minutes="30">30分</button><button data-minutes="60">1時間</button><button data-minutes="180">3時間</button>
           </div>
         </div>
         <div class="chart-wrap interactive-chart">
@@ -134,9 +136,11 @@
           <p id="liveChartEmpty" class="empty hidden">直近の記録はありません。</p>
         </div>
         <p id="liveChartNote" class="chart-note">線が途切れている時間は、PC停止・スリープ・計測停止の可能性があります。</p>
+        <p id="liveStatistics" class="chart-summary">平均 -- W · 最大 -- W · 最小 -- W</p>
       </section>
 
-      <section class="panel">
+      <details class="panel home-factors">
+        <summary>電力の内訳を確認</summary>
         <div class="panel-heading">
           <div><p class="eyebrow">主な要因</p><h2>いま電力を多く使っているもの</h2></div>
           <span class="muted">推定</span>
@@ -148,7 +152,7 @@
           <article><span>この期間の最大用途</span><strong id="topCategory">--</strong><small id="topCategoryDetail">分類中</small></article>
         </div>
         <p class="chart-note">アプリ別の値は、PC全体の電力とアプリの使用状況から求めた推定配分です。アプリ単体を測った値ではありません。</p>
-      </section>
+      </details>
     </section>
 
     <!-- ============================ 履歴・料金 ============================ -->
@@ -188,6 +192,8 @@
           <p id="historyChartEmpty" class="empty hidden">この期間の記録はありません。</p>
         </div>
         <p id="historyChartNote" class="chart-note"></p>
+        <div class="chart-controls"><button id="historyZoomIn" type="button">拡大</button><button id="historyZoomOut" type="button">縮小</button><button id="historyZoomReset" type="button">全体</button><span id="historySelection">グラフをタップして詳細を確認</span></div>
+        <p id="historyBrief" class="chart-summary"></p>
         <div class="kpi-grid">
           <article><span>合計（推定）</span><strong id="kpiCost">--</strong><small id="kpiKwh">--</small></article>
           <article><span>平均 / 最大 / 最小</span><strong id="kpiWatts">--</strong><small id="kpiWattsDetail">--</small></article>
@@ -290,6 +296,14 @@
         </div>
       </div>
       <p id="sessionNote" class="chart-note"></p>
+      <section class="panel activity-overview">
+        <div class="panel-heading"><h2>低負荷と使用時間</h2><span class="muted">電力からの推定・入力操作は未記録</span></div>
+        <div id="activitySummary" class="activity-summary"></div>
+        <p id="idleSavings" class="chart-note"></p>
+      </section>
+      <section class="panel"><div class="panel-heading"><h2>ゲームの記録区間</h2><span class="muted">起動中のPC全体の電力</span></div><div id="gameSessions" class="session-grid"></div></section>
+      <details class="panel"><summary>アプリ別の確認できた記録</summary><p id="activityNote" class="chart-note"></p><div class="table-wrap"><table><thead><tr><th>アプリ</th><th>分類</th><th>確認時間</th><th>平均PC電力</th><th>最大PC電力</th><th>kWh</th><th>推定料金</th></tr></thead><tbody id="activityApps"></tbody></table></div></details>
+      <details class="panel"><summary>使用状況タイムライン</summary><div id="activityTimeline" class="activity-timeline"></div></details>
       <section id="sessionCards" class="session-grid"></section>
       <details class="panel details-panel" open>
         <summary><span>セッション一覧</span><small id="sessionTableSummary">--</small></summary>
@@ -362,6 +376,7 @@
       <p id="storageLocalOnly" class="warning hidden">容量マップはフォルダ名やパスを扱うため、PC側でのみ表示できます。スマホからはスキャン状態と最終スキャンの概要だけを確認できます。</p>
       <div id="storageLoading" class="loading-card">容量画面を起動しています…</div>
       <iframe id="storageFrame" class="storage-frame hidden" title="PC容量マップ"></iframe>
+      <section class="panel"><h2>接続と使い方</h2><p class="chart-note">PCの電源・ネットワーク・閲覧サービスが動作している間に利用できます。オフライン表示には対応していません。スマホのブラウザーで「ホーム画面に追加」すると開きやすくなります。</p><button id="otherHelp" class="button secondary" type="button">表示の見かた</button></section>
     </section>
 
     <p class="notice">
@@ -418,6 +433,7 @@
         </label>
         <label>現在値の更新間隔 <span><input id="updateIntervalSeconds" type="number" min="2" max="60" step="1"> 秒</span></label>
         <label>電力の通知しきい値 <span><input id="thresholdWatts" type="number" min="0" max="2000" step="10"> W</span></label>
+        <label>低負荷とみなす電力 <span><input id="idleWatts" type="number" min="10" max="300" step="5"> W以下</span></label>
         <div class="dialog-actions in-section">
           <button class="button" type="submit">保存</button>
         </div>
@@ -472,6 +488,9 @@
         <label class="stacked">追加で許可するネットワーク（任意・CIDRを1行に1つ）
           <textarea id="lanAllowedNetworks" rows="2" placeholder="例: 192.168.10.0/24"></textarea>
         </label>
+        <label class="check"><input id="mobileService" type="checkbox">スマホ閲覧サービスを維持する（次回ログオン時も起動）</label>
+        <label class="check"><input id="mobileShowApps" type="checkbox">閲覧専用画面にアプリ名・ゲーム名を表示する</label>
+        <p class="help">スマホ閲覧サービスは画面を閉じても動作します。センサーは閲覧要求があるときだけ取得します。外出先の入口はTailscale ServeのHTTPSから接続し、転送先は127.0.0.1:17893にします。</p>
         <div id="accessInfo" class="access-info">接続情報を確認しています…</div>
         <div class="dialog-actions in-section">
           <button id="restartDashboard" class="button secondary" type="button">サーバーを再起動</button>

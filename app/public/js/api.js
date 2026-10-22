@@ -10,16 +10,34 @@ export function query(params = {}) {
   return text ? `?${text}` : '';
 }
 
+let adminToken = '';
+const requests = new Map();
+export function setAdminToken(token) { adminToken = token || ''; }
+export function cancelRequests() { for (const request of requests.values()) request.controller.abort('navigation'); requests.clear(); }
 export async function getJson(path, params) {
-  const response = await fetch(`${path}${query(params)}`, { cache: 'no-store' });
-  return read(response);
+  const url = `${path}${query(params)}`;
+  if (requests.has(url)) return requests.get(url).promise;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort('timeout'), 12000);
+  const promise = fetch(url, { cache: 'no-store', signal: controller.signal }).then(read).catch((error) => {
+    if (controller.signal.aborted) {
+      const canceled = new Error(controller.signal.reason === 'timeout' ? 'PCからの応答がありません' : '画面切替');
+      canceled.name = controller.signal.reason === 'timeout' ? 'TimeoutError' : 'AbortError'; throw canceled;
+    }
+    throw error;
+  }).finally(() => {
+    clearTimeout(timer);
+    if (requests.get(url)?.promise === promise) requests.delete(url);
+  });
+  requests.set(url, { controller, promise });
+  return promise;
 }
 
 export async function postJson(path, body) {
   const response = await fetch(path, {
     method: 'POST',
     cache: 'no-store',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', 'X-PC-Admin-Token': adminToken },
     body: JSON.stringify(body ?? {}),
   });
   return read(response);
@@ -41,7 +59,14 @@ async function read(response) {
   return payload;
 }
 
-export function download(path, params) {
+export async function download(path, params) {
+  if (path === '/api/backup/db') {
+    const response = await fetch(path, { headers: { 'X-PC-Admin-Token': adminToken }, cache: 'no-store' });
+    if (!response.ok) throw new Error('DBバックアップを取得できませんでした。PC内で画面を開き直してください。');
+    const url = URL.createObjectURL(await response.blob());
+    const link = document.createElement('a'); link.href = url; link.download = `pc-power-backup-${Date.now()}.db`; link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 10000); return;
+  }
   const link = document.createElement('a');
   link.href = `${path}${query(params)}`;
   link.rel = 'noopener';

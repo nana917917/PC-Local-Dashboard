@@ -10,10 +10,21 @@ const byId = (id) => document.getElementById(id);
 const TABLE_LIMIT = 200;
 
 export function createHistoryView(state) {
+  for (const [id, factor] of [['historyZoomIn', .5], ['historyZoomOut', 2], ['historyZoomReset', 0]]) {
+    byId(id).addEventListener('click', () => {
+      if (!state.history) return;
+      state.historyWindow = factor ? Math.max(4, Math.round((state.historyWindow || state.history.buckets.length) * factor)) : 0;
+      renderChart(state.history); renderTable(state.history);
+    });
+  }
   bindInteractive(byId('historyChart'), {
     crosshair: byId('historyCrosshair'),
     tooltip: byId('historyTooltip'),
     getModel: () => state.historyModel,
+    onInspect: (bucket) => {
+      for (const row of byId('historyRows').rows) row.classList.toggle('selected', row.dataset.stamp === String(bucket.timestamp));
+      byId('historySelection').textContent = `${bucketLabel(bucket.timestamp, state.history?.granularity)} · ${bucket.missing ? '記録なし' : `平均 ${watts(bucket.averageWatts)} W · 約${money(bucket.cost)}円`}`;
+    },
     format: (bucket) => {
       if (!bucket) return '';
       const lines = [`<strong>${bucketLabel(bucket.timestamp, bucket.granularity)}</strong>`];
@@ -32,6 +43,7 @@ export function createHistoryView(state) {
   });
 
   async function load() {
+    const token = state.loadToken;
     if (!state.history) {
       byId('historyRows').innerHTML = '<tr><td colspan="8" class="muted">読み込み中…</td></tr>';
       byId('comparisonBody').innerHTML = '<p class="muted">読み込み中…</p>';
@@ -47,6 +59,8 @@ export function createHistoryView(state) {
       getJson('/api/history', params),
       getJson('/api/breakdown', params).catch(() => null),
     ]);
+    if (token !== state.loadToken) return;
+    state.historyWindow = 0;
     state.history = history;
     render(state.history);
     if (breakdown) renderBreakdown(breakdown);
@@ -113,6 +127,7 @@ export function createHistoryView(state) {
     byId('kpiQualityDetail').textContent = quality.rollupBuckets > 0
       ? `1時間平均の区間 ${integer(quality.rollupBuckets)}件を含む`
       : `欠損区間 ${integer(quality.missingBuckets)}件`;
+    byId('historyBrief').textContent = `平均 ${watts(totals.averageWatts)} W · 最大 ${watts(totals.maxWatts)} W · 使用 ${duration(totals.activeSeconds)}${data.comparison?.comparable ? ` · 前期間より料金 ${signed(data.comparison.diffCost, 1, '円')}` : ' · 比較できる記録が不足しています'}`;
 
     renderComparison(data);
     renderChart(data);
@@ -122,14 +137,15 @@ export function createHistoryView(state) {
 
   function renderChart(data) {
     const metric = state.metric;
-    const buckets = data.buckets || [];
+    const allBuckets = data.buckets || [];
+    const buckets = state.historyWindow ? allBuckets.slice(-state.historyWindow) : allBuckets;
     const compare = state.compare;
     const points = metric === 'cumulative' ? toCumulative(buckets, compare) : buckets;
     const overlayKey = compare === 'yearAgo' ? 'yearAgoAverageWatts' : 'previousAverageWatts';
     const overlayCostKey = compare === 'yearAgo' ? 'yearAgoCost' : 'previousCost';
     const overlayKwhKey = compare === 'yearAgo' ? 'yearAgoKwh' : 'previousKwh';
     const overlayLabel = compare === 'yearAgo' ? (data.yearAgo?.label || '前年同期間') : (data.previous?.label || '直前の同期間');
-    const canCompare = Boolean(compare) && (data.comparison?.comparable || data.yearAgoComparison?.comparable);
+    const canCompare = Boolean(compare) && (compare === 'yearAgo' ? data.yearAgoComparison?.comparable : data.comparison?.comparable);
     let model = null;
 
     const title = metric === 'watts' ? `${data.label}の平均電力`
@@ -235,6 +251,8 @@ export function createHistoryView(state) {
       const cls = item.percentCost > 0 ? 'trend-up' : item.percentCost < 0 ? 'trend-down' : '';
       rows.push(`<div class="compare-row"><span>${escapeHtml(item.label || label)}との比較${item.simple ? '（単純比較）' : ''}</span><strong class="${cls}">${signed(item.percentCost, 1, '%')}</strong></div>`)
       rows.push(`<div class="compare-row"><span>${money(item.previousCost)}円 → ${money(item.currentCost)}円</span><span>${signed(item.diffCost, 1, '円')}・${signed(item.percentKwh, 1, '%')}（電力量）</span></div>`);
+      rows.push(`<div class="compare-row"><span>記録された使用時間</span><strong>${duration(item.previousActiveSeconds)} → ${duration(item.currentActiveSeconds)}（${signed(item.percentActiveSeconds, 1, '%')}）</strong></div>`);
+      rows.push(`<div class="compare-row"><span>平均PC電力</span><strong>${watts(item.previous?.averageWatts)} → ${watts(data.totals?.averageWatts)} W</strong></div>`);
     }
     body.innerHTML = rows.length ? rows.join('') : '<p class="muted">比較できる期間がありません。</p>';
     status.textContent = comparison.comparable || yearAgo.comparable ? '比較できます'
@@ -244,12 +262,12 @@ export function createHistoryView(state) {
   }
 
   function renderTable(data) {
-    const buckets = data.buckets || [];
+    const buckets = state.historyWindow ? (data.buckets || []).slice(-state.historyWindow) : data.buckets || [];
     const visible = [...buckets].reverse().slice(0, TABLE_LIMIT);
     byId('historyTableSummary').textContent = `${granularityLabel(data.granularity)}・${integer(buckets.length)}区間`;
     byId('historyRows').innerHTML = visible.length ? visible.map((bucket) => {
-      const diff = bucket.previousCost != null && !bucket.missing ? Number(bucket.cost) - Number(bucket.previousCost) : null;
-      return '<tr>'
+      const diff = data.comparison?.comparable && bucket.previousCost != null && !bucket.missing ? Number(bucket.cost) - Number(bucket.previousCost) : null;
+      return `<tr data-stamp="${bucket.timestamp}">`
         + `<td>${bucketLabel(bucket.timestamp, data.granularity)}</td>`
         + `<td>${bucket.missing ? '--' : watts(bucket.averageWatts)}</td>`
         + `<td>${bucket.missing ? '--' : watts(bucket.maxWatts, 0)}</td>`
