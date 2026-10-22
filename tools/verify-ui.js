@@ -104,6 +104,10 @@ async function main() {
   await phone.unroute('**/api/**'); report.checks.push('communication loss clears current watts');
   const storage = start('app/storage-map/server.js', { PC_STORAGE_PORT: String(storagePort), PC_STORAGE_DATA: path.join(dir, 'storage-data'), PC_STORAGE_PID: path.join(dir, 'storage.pid') });
   await waitPort(storagePort);
+  const emptyResponse = await fetch(`http://127.0.0.1:${storagePort}/api/result`);
+  assert.equal(emptyResponse.status, 200);
+  assert.equal((await emptyResponse.json()).empty, true);
+  report.checks.push('empty storage result returns 200, not 404');
   const folders = [path.join(dir, 'folder-a'), path.join(dir, 'folder-b')];
   for (const [index, folder] of folders.entries()) {
     fs.mkdirSync(path.join(folder, 'child'), { recursive: true }); fs.writeFileSync(path.join(folder, 'child', 'sample.bin'), Buffer.alloc((index + 1) * 2048));
@@ -116,7 +120,22 @@ async function main() {
   const target = path.join(dir, '日本語 更新先'); const targetApp = path.join(target, 'app'); fs.mkdirSync(targetApp, { recursive: true });
   fs.writeFileSync(path.join(targetApp, 'config.json'), '{"electricityRate":42,"unknownKey":"keep"}');
   fs.writeFileSync(path.join(targetApp, 'power_monitoring.db'), 'retained-db'); fs.writeFileSync(path.join(targetApp, 'WattSeal.exe'), 'retained-engine');
+  const fakeServer = path.join(targetApp, 'server.js');
+  fs.writeFileSync(fakeServer, 'setInterval(() => {}, 1000);');
+  const owned = spawn(process.execPath, [fakeServer], { stdio: 'ignore' }); children.push(owned);
+  fs.writeFileSync(path.join(targetApp, 'dashboard.pid'), String(owned.pid));
+  await pause(200);
   execFileSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(root, 'tools/update-app.ps1'), '-TargetRoot', target, '-NoStart'], { stdio: 'pipe' });
+  await pause(200);
+  assert.throws(() => process.kill(owned.pid, 0), 'owned node process must stop');
+  // 古いPIDが別プロセスに再利用されていても終了しない。
+  const foreign = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' }); children.push(foreign);
+  fs.writeFileSync(path.join(targetApp, 'dashboard.pid'), String(foreign.pid));
+  await pause(200);
+  execFileSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(root, 'tools/update-app.ps1'), '-TargetRoot', target, '-NoStart'], { stdio: 'pipe' });
+  assert.equal(process.kill(foreign.pid, 0), true, 'foreign node process must survive');
+  foreign.kill();
+  report.checks.push('owned node stops; stale PID does not terminate foreign node');
   assert.equal(fs.readFileSync(path.join(targetApp, 'power_monitoring.db'), 'utf8'), 'retained-db'); assert.equal(fs.readFileSync(path.join(targetApp, 'WattSeal.exe'), 'utf8'), 'retained-engine'); assert.equal(JSON.parse(fs.readFileSync(path.join(targetApp, 'config.json'), 'utf8')).unknownKey, 'keep');
   assert.ok(fs.existsSync(path.join(targetApp, 'lib/activity.js'))); report.checks.push('PowerShell 5.1 update retains config DB and engine in Japanese path');
   assert.deepEqual(report.errors, []);

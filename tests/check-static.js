@@ -163,8 +163,8 @@ for (const file of jsFiles) {
 
 // ---------------------------------------------------------------- PowerShell
 
-for (const file of fs.readdirSync(root).filter((name) => name.endsWith('.ps1'))) {
-  const full = path.join(root, file);
+for (const full of walk(root, (name) => name.endsWith('.ps1'))) {
+  const file = path.relative(root, full);
   try {
     const command = `$errors=$null; [void][System.Management.Automation.Language.Parser]::ParseFile('${full.replace(/'/g, "''")}', [ref]$null, [ref]$errors); if ($errors -and $errors.Count) { $errors | ForEach-Object { $_.Message }; exit 1 }`;
     execFileSync('powershell.exe', ['-NoLogo', '-NoProfile', '-Command', command], { stdio: 'pipe' });

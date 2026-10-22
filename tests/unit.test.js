@@ -94,6 +94,17 @@ describe('接続元の判定', () => {
     assert.equal(security.normalizeNetworkList(Array(20).fill('192.168.1.0/24')).length, 1);
   });
 
+  it('物理NICのCGNATも既定では除外し、個別設定だけで許可する', () => {
+    const networks = security.collectLocalNetworks({ Ethernet: [
+      { address: '100.64.1.16', netmask: '255.192.0.0', family: 'IPv4', internal: false },
+      { address: '192.168.1.5', netmask: '255.255.255.0', family: 'IPv4', internal: false },
+    ] });
+    assert.deepEqual(networks.map((n) => n.cidr), ['192.168.1.0/24']);
+    assert.equal(security.evaluateAccess('100.64.1.30', networks).allowed, false);
+    assert.equal(security.evaluateAccess('100.64.1.30', networks, security.normalizeNetworkList(['100.64.1.30/32'])).allowed, true);
+    assert.equal(security.evaluateAccess('100.64.1.31', networks, security.normalizeNetworkList(['100.64.1.30/32'])).allowed, false);
+  });
+
   it('IPv6は同じネットワークだけを許可する', () => {
     const network = security.ipv6Network('fe80::4509:b5fd:a04f:4d12', 'ffff:ffff:ffff:ffff::');
     assert.equal(network.cidr, 'fe80::4509:b5fd:a04f:4d12/64');

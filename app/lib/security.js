@@ -155,6 +155,9 @@ function collectLocalNetworks(networkInterfaces = os.networkInterfaces(), option
       if (!family) continue;
       if (virtual && !includeVirtual) continue;
       if (family === 'ipv4' && normalizeAddress(entry.address).startsWith('169.254.')) continue;
+      // CGNATは物理NICにあっても自動許可しない。必要な範囲だけ設定で追加する。
+      const ipv4 = family === 'ipv4' ? ipv4ToInt(entry.address) : null;
+      if (ipv4 !== null && ipv4 >= 0x64400000 && ipv4 <= 0x647fffff) continue;
       const network = family === 'ipv4'
         ? ipv4Network(entry.address, entry.netmask)
         : ipv6Network(entry.address, entry.netmask);

@@ -12,6 +12,7 @@ const { spawn } = require('node:child_process');
 const { after, before, describe, it } = require('node:test');
 
 const { createFixture } = require('./fixtures');
+const { collectLocalNetworks } = require('../app/lib/security');
 
 const root = path.resolve(__dirname, '..');
 const scratch = path.join(root, '_scratch'); fs.mkdirSync(scratch, { recursive: true });
@@ -108,6 +109,19 @@ after(() => {
 });
 
 describe('リバースプロキシ用の読取専用入口', () => {
+  it('許可された全GET APIで端末固有のパス・設定原文・ネットワークを返さない', async () => {
+    await withServer('today', async (_port, fixture, reader) => {
+      for (const route of ['ping', 'summary', 'history', 'realtime', 'system', 'data-status', 'breakdown', 'sessions', 'activity', 'access-info', 'settings', 'storage-status']) {
+        const response = await request(reader, `/api/${route}`);
+        assert.equal(response.statusCode, 200, route);
+        assert.ok(!response.body.includes(fixture.dbPath), route);
+        assert.ok(!response.body.includes(os.hostname()), route);
+        assert.doesNotMatch(response.body, /[a-z]:\\\\|"(?:databasePath|logDirectory|hardware|appCategoryMap|lanAllowedNetworks|rootPath)":/i, route);
+        const payload = JSON.parse(response.body);
+        if (route === 'activity' || route === 'breakdown') assert.deepEqual(payload.applications, []);
+      }
+    });
+  });
   it('全変更メソッド・管理GET・偽装ヘッダーを拒否し、静的ファイルからも情報を漏らさない', async () => {
     await withServer('readonly-method-matrix', async (port, fixture, reader) => {
       for (const method of ['POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']) {
@@ -445,12 +459,7 @@ describe('入力の検証と安全性', () => {
 
 describe('LANからのアクセス制御', () => {
   function lanAddress() {
-    for (const addresses of Object.values(os.networkInterfaces())) {
-      for (const address of addresses || []) {
-        if ((address.family === 'IPv4' || address.family === 4) && !address.internal) return address.address;
-      }
-    }
-    return null;
+    return collectLocalNetworks().find((network) => network.family === 'ipv4')?.address || null;
   }
 
   it('LAN側は読み取り専用で、設定変更は拒否される', async (t) => {
@@ -474,18 +483,17 @@ describe('LANからのアクセス制御', () => {
       assert.equal(readResponse.statusCode, 200);
       // LAN側へ絶対パス・PC名・ボリューム名を返さない
       const lanSummary = JSON.parse(readResponse.body);
-      assert.equal(lanSummary.database.path, null, 'DBの絶対パスをLANへ返さない');
-      assert.equal(lanSummary.database.hardware?.system?.hostname, undefined, 'PC名をLANへ返さない');
+      assert.equal(lanSummary.database, undefined, 'DB情報自体をLANへ返さない');
       const lanStatus = JSON.parse((await request(port, '/api/data-status', { hostname: address })).body);
-      assert.equal(lanStatus.databasePath, null);
-      assert.equal(lanStatus.logDirectory, null);
+      assert.equal(lanStatus.databasePath, undefined);
+      assert.equal(lanStatus.logDirectory, undefined);
       assert.equal(lanStatus.redactedForLan, true);
       const lanSystem = JSON.parse((await request(port, '/api/system?range=15m', { hostname: address })).body);
-      assert.ok((lanSystem.drives || []).every((drive) => drive.label === null), 'ボリューム名をLANへ返さない');
+      assert.ok((lanSystem.drives || []).every((drive) => drive.label === undefined), 'ボリューム名をLANへ返さない');
       // 画面のファイル自体はLAN側にも配信する（読み取り専用のため）
       const pageResponse = await request(port, '/', { hostname: address });
       assert.equal(pageResponse.statusCode, 200);
-      assert.match(pageResponse.body, /PC電力ダッシュボード/);
+      assert.match(pageResponse.body, /PC Local Dashboard/);
       const scriptResponse = await request(port, '/js/app.js', { hostname: address });
       assert.equal(scriptResponse.statusCode, 200);
       const blockedApi = await request(port, '/api/backup/db', { hostname: address });
@@ -515,8 +523,8 @@ describe('LANからのアクセス制御', () => {
       const accessInfo = await request(port, '/api/access-info', { hostname: address });
       const info = JSON.parse(accessInfo.body);
       assert.equal(info.readOnlyForLan, true);
-      assert.ok(info.matchedNetwork, 'どのネットワークで許可されたかを返す');
-      assert.ok(info.allowedNetworks.length > 0);
+      assert.equal(info.matchedNetwork, undefined, 'ネットワーク情報はLANへ返さない');
+      assert.deepEqual(info.allowedNetworks, []);
       assert.equal(typeof info.serverState.uptimeSeconds, 'number');
       assert.equal(info.idleExitMinutes, 10);
     }, { host: '0.0.0.0' });

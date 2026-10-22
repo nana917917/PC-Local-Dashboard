@@ -296,10 +296,10 @@ h3 { font-size: .95rem; }
 .compact-list { max-height: 200px; overflow-y: auto; }
 
 .session-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; }
-.session-card { padding: 14px; border: 1px solid var(--line); border-radius: 12px; background: rgba(17, 23, 32, .82); }
+.session-card { min-width: 0; overflow-wrap: anywhere; padding: 14px; border: 1px solid var(--line); border-radius: 12px; background: rgba(17, 23, 32, .82); }
 .session-card h3 { margin-bottom: 4px; font-size: .95rem; }
 .session-card .session-meta { color: var(--muted); font-size: .74rem; }
-.session-card dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 10px; margin: 10px 0 0; font-size: .78rem; }
+.session-card dl { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 4px 10px; margin: 10px 0 0; font-size: .78rem; }
 .session-card dt { color: var(--muted); }
 .session-card dd { margin: 0; text-align: right; }
 
@@ -330,6 +330,7 @@ td.quality-missing, td.quality-partial { color: var(--orange); }
 td.quality-rollup { color: #9ecbff; }
 td.quality-zero { color: #c9b6ff; }
 .app-name { max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
+.activity-app-name { display: block; width: 200px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 
 /* ---------------------------------------------------------------- details */
 

@@ -1,5 +1,6 @@
 ﻿$ErrorActionPreference = 'Stop'
 $sourceDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$env:PSModulePath = (Join-Path $PSHOME 'Modules') + [System.IO.Path]::PathSeparator + $env:PSModulePath
 $logPath = Join-Path $sourceDir 'setup-log.txt'
 
 function Write-SetupLog {
@@ -27,13 +28,7 @@ trap {
 $installDir = Join-Path $env:LOCALAPPDATA 'PCPowerHistory'
 $appDir = Join-Path $installDir 'app'
 
-# 既存の記録エンジンがある更新では、ダウンロードや記録停止を行わずコードだけを更新する。
-if ((Test-Path -LiteralPath (Join-Path $appDir 'WattSeal.exe')) -and (Test-Path -LiteralPath (Join-Path $appDir 'server.js'))) {
-    & (Join-Path $sourceDir 'tools\update-app.ps1') -TargetRoot $installDir -RegisterStartup
-    $existingUninstall = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\PCLocalDashboard'
-    if (Test-Path -LiteralPath $existingUninstall) { Set-ItemProperty -Path $existingUninstall -Name DisplayVersion -Value '0.13.0' }
-    exit 0
-}
+. (Join-Path $sourceDir 'tools\windows-install.ps1')
 
 function Stop-DashboardProcess {
     $pidPath = Join-Path $appDir 'dashboard.pid'
@@ -47,8 +42,9 @@ function Stop-DashboardProcess {
     }
 
     $dashboardProcess = Get-CimInstance Win32_Process -Filter "ProcessId=$dashboardPid" -ErrorAction SilentlyContinue
-    if ($dashboardProcess -and $dashboardProcess.CommandLine -match 'PCPowerHistory.+server\.js') {
-        Stop-Process -Id ([int]$dashboardPid) -Force -ErrorAction SilentlyContinue
+    $scriptPattern = '(?i)(?:^|[\s"])' + [regex]::Escape((Join-Path $appDir 'server.js')) + '(?:"|\s|$)'
+    if ($dashboardProcess -and $dashboardProcess.Name -eq 'node.exe' -and $dashboardProcess.CommandLine -match $scriptPattern) {
+        & "$env:SystemRoot\System32\taskkill.exe" /PID $dashboardPid /T /F 2>$null | Out-Null
     }
 }
 
@@ -64,8 +60,9 @@ function Stop-StorageProcess {
     }
 
     $storageProcess = Get-CimInstance Win32_Process -Filter "ProcessId=$storagePid" -ErrorAction SilentlyContinue
-    if ($storageProcess -and $storageProcess.CommandLine -match 'storage-map.+server\.js') {
-        Stop-Process -Id ([int]$storagePid) -Force -ErrorAction SilentlyContinue
+    $scriptPattern = '(?i)(?:^|[\s"])' + [regex]::Escape((Join-Path $appDir 'storage-map\server.js')) + '(?:"|\s|$)'
+    if ($storageProcess -and $storageProcess.Name -eq 'node.exe' -and $storageProcess.CommandLine -match $scriptPattern) {
+        & "$env:SystemRoot\System32\taskkill.exe" /PID $storagePid /T /F 2>$null | Out-Null
     }
 }
 
@@ -120,6 +117,20 @@ if ($nodeVersion -lt [version]'22.5.0') {
 Write-Host ("[OK] Node.js $nodeVersionText")
 Write-SetupLog 'OK' ("Node.js " + $nodeVersionText + " を確認しました。")
 
+# 更新もNode要件を検証し、登録をすべて復元する。記録エンジンは再取得しない。
+if ((Test-Path -LiteralPath (Join-Path $appDir 'WattSeal.exe')) -and (Test-Path -LiteralPath (Join-Path $appDir 'server.js'))) {
+    $hashTool = [System.Security.Cryptography.SHA256]::Create()
+    $engineStream = [System.IO.File]::OpenRead((Join-Path $appDir 'WattSeal.exe'))
+    try { $engineHash = [BitConverter]::ToString($hashTool.ComputeHash($engineStream)).Replace('-', '').ToLowerInvariant() }
+    finally { $engineStream.Dispose(); $hashTool.Dispose() }
+    if ($engineHash -ne 'd5b4f06020c8cb2eb8b0930d56a597787d0798234538deadc6f32b4a56d0d483') { throw '既存WattSealのSHA-256が固定値と一致しません。自動更新を中止しました。' }
+    & (Join-Path $sourceDir 'tools\update-app.ps1') -TargetRoot $installDir -RegisterStartup -NoStart
+    Start-DashboardCollector -AppDir $appDir
+    Start-Process -FilePath "$env:SystemRoot\System32\wscript.exe" -ArgumentList ('"' + (Join-Path $appDir 'dashboard.vbs') + '"') -WindowStyle Hidden
+    Write-SetupLog 'DONE' '既存データを保持し、更新とWindows登録を完了しました。'
+    exit 0
+}
+
 $configPath = Join-Path $appDir 'config.json'
 $savedConfig = $null
 if (Test-Path -LiteralPath $configPath) {
@@ -130,7 +141,16 @@ Stop-DashboardProcess
 Stop-StorageProcess
 
 New-Item -ItemType Directory -Path $appDir -Force | Out-Null
-Copy-Item -Path (Join-Path $sourceDir 'app\*') -Destination $appDir -Recurse -Force
+$sourceApp = Join-Path $sourceDir 'app'
+foreach ($file in (Get-ChildItem -LiteralPath $sourceApp -File -Recurse)) {
+    $relative = $file.FullName.Substring($sourceApp.Length + 1)
+    if ($relative -match '^(logs|storage-map\\data)\\') { continue }
+    if ($file.Extension -notin @('.js', '.css', '.html', '.vbs', '.svg', '.webmanifest') -and $relative -ne 'config.json') { continue }
+    $destination = Join-Path $appDir $relative
+    if ($relative -eq 'config.json' -and (Test-Path -LiteralPath $destination)) { continue }
+    New-Item -ItemType Directory -Path (Split-Path -Parent $destination) -Force | Out-Null
+    Copy-Item -LiteralPath $file.FullName -Destination $destination -Force
+}
 
 # 過去のバージョンで使っていた不要なファイルを片付ける（記録データには触れない）
 $obsoleteFiles = @(
@@ -267,66 +287,13 @@ finally {
     Remove-Item -LiteralPath $downloadPath -Force -ErrorAction SilentlyContinue
 }
 
-$shell = New-Object -ComObject WScript.Shell
-$startupDir = [Environment]::GetFolderPath('Startup')
-Remove-Item -LiteralPath (Join-Path $startupDir 'PC電気代自動記録.lnk') -Force -ErrorAction SilentlyContinue
-$startupShortcut = $shell.CreateShortcut((Join-Path $startupDir 'PC Local Dashboard 自動記録.lnk'))
-$startupShortcut.TargetPath = "$env:SystemRoot\System32\wscript.exe"
-$startupShortcut.Arguments = '"' + (Join-Path $appDir 'background.vbs') + '"'
-$startupShortcut.WorkingDirectory = $appDir
-$startupShortcut.Description = 'PC消費電力を自動記録します'
-$startupShortcut.Save()
+Register-Dashboard -InstallDir $installDir
 
-$viewerShortcut = $shell.CreateShortcut((Join-Path $startupDir 'PC Local Dashboard スマホ閲覧.lnk'))
-$viewerShortcut.TargetPath = "$env:SystemRoot\System32\wscript.exe"
-$viewerShortcut.Arguments = '"' + (Join-Path $appDir 'viewer.vbs') + '"'
-$viewerShortcut.WorkingDirectory = $appDir
-$viewerShortcut.Description = '設定で有効な場合だけスマホ閲覧サービスを起動'
-$viewerShortcut.Save()
-
-$desktopDir = [Environment]::GetFolderPath('Desktop')
-Remove-Item -LiteralPath (Join-Path $desktopDir 'PC電気代を見る.lnk') -Force -ErrorAction SilentlyContinue
-$dashboardShortcut = $shell.CreateShortcut((Join-Path $desktopDir 'PC Local Dashboard.lnk'))
-$dashboardShortcut.TargetPath = "$env:SystemRoot\System32\wscript.exe"
-$dashboardShortcut.Arguments = '"' + (Join-Path $appDir 'dashboard.vbs') + '"'
-$dashboardShortcut.WorkingDirectory = $appDir
-$dashboardShortcut.Description = '電力・容量・PC状態を表示します'
-$dashboardShortcut.IconLocation = "$env:SystemRoot\System32\powercpl.dll,0"
-$dashboardShortcut.Save()
-
-$uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\PCLocalDashboard'
-New-Item -Path $uninstallKey -Force | Out-Null
-Set-ItemProperty -Path $uninstallKey -Name DisplayName -Value 'PC Local Dashboard'
-Set-ItemProperty -Path $uninstallKey -Name DisplayVersion -Value '0.13.0'
-Set-ItemProperty -Path $uninstallKey -Name Publisher -Value 'PC Local Dashboard contributors'
-Set-ItemProperty -Path $uninstallKey -Name InstallLocation -Value $installDir
-Set-ItemProperty -Path $uninstallKey -Name DisplayIcon -Value "$env:SystemRoot\System32\powercpl.dll"
-Set-ItemProperty -Path $uninstallKey -Name UninstallString -Value ('"' + $env:SystemRoot + '\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "' + (Join-Path $installDir 'uninstall.ps1') + '"')
-Set-ItemProperty -Path $uninstallKey -Name NoModify -Type DWord -Value 1
-Set-ItemProperty -Path $uninstallKey -Name NoRepair -Type DWord -Value 1
-Write-Host '[OK] 自動起動、デスクトップアイコン、アンインストール情報を設定しました。'
-Write-SetupLog 'OK' '自動起動、ショートカット、アンインストール情報を設定しました。'
-
-$collectorAlreadyRunning = [bool](Get-Process -Name 'WattSeal' -ErrorAction SilentlyContinue)
-if (-not $collectorAlreadyRunning) {
-    Start-Process -FilePath "$env:SystemRoot\System32\wscript.exe" -ArgumentList ('"' + (Join-Path $appDir 'background.vbs') + '"')
-}
-Write-Host '計測エンジンの起動を確認しています。初回のみWindowsの確認画面が出る場合があります。'
-$collectorStarted = $false
-for ($attempt = 0; $attempt -lt 15; $attempt++) {
-    Start-Sleep -Seconds 1
-    if (Get-Process -Name 'WattSeal' -ErrorAction SilentlyContinue) {
-        $collectorStarted = $true
-        break
-    }
-}
-if (-not $collectorStarted) {
-    throw 'WattSealを起動できませんでした。Windows DefenderまたはSmartScreenの確認画面を確認してください。'
-}
+Start-DashboardCollector -AppDir $appDir
 Write-Host '[OK] 自動記録プロセスが動作しています。'
 Write-SetupLog 'OK' '自動記録プロセスが動作しています。'
 
-Start-Process -FilePath "$env:SystemRoot\System32\wscript.exe" -ArgumentList ('"' + (Join-Path $appDir 'dashboard.vbs') + '"')
+Start-Process -FilePath "$env:SystemRoot\System32\wscript.exe" -ArgumentList ('"' + (Join-Path $appDir 'dashboard.vbs') + '"') -WindowStyle Hidden
 
 Write-Host ''
 Write-Host 'セットアップ完了。以後はWindows起動時に自動記録されます。'

@@ -16,6 +16,9 @@ $targetFull = [System.IO.Path]::GetFullPath($TargetRoot)
 $targetApp = Join-Path $targetFull 'app'
 if (-not (Test-Path -LiteralPath $targetApp -PathType Container)) { throw '既存のインストール先がありません。初回はSETUP.cmdを利用してください。' }
 if ($targetApp -eq $sourceApp) { throw 'ソースと配置先が同じです。' }
+$nodeCommand = Get-Command node.exe -ErrorAction Stop
+$nodeVersion = [version]((& $nodeCommand.Source --version).Trim().TrimStart('v'))
+if ($nodeVersion -lt [version]'22.5.0') { throw 'Node.js 22.5以降が必要です。' }
 $backupRoot = Join-Path $targetFull ('updates\before-v013-' + (Get-Date -Format 'yyyyMMdd-HHmmss-fff'))
 New-Item -ItemType Directory -Path $backupRoot -Force | Out-Null
 
@@ -27,8 +30,9 @@ foreach ($relative in @('dashboard.pid', 'storage-map\storage-map.pid')) {
     if ($processText -notmatch '^\d+$') { continue }
     $ownedProcess = Get-CimInstance Win32_Process -Filter "ProcessId=$processText" -ErrorAction SilentlyContinue
     $expectedScript = if ($relative -like 'storage-map*') { Join-Path $targetApp 'storage-map\server.js' } else { Join-Path $targetApp 'server.js' }
-    if ($ownedProcess -and $ownedProcess.CommandLine -and $ownedProcess.CommandLine.IndexOf($expectedScript, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
-        Stop-Process -Id ([int]$processText) -ErrorAction Stop
+    $scriptPattern = '(?i)(?:^|[\s"])' + [regex]::Escape($expectedScript) + '(?:"|\s|$)'
+    if ($ownedProcess -and $ownedProcess.Name -eq 'node.exe' -and $ownedProcess.CommandLine -match $scriptPattern) {
+        & "$env:SystemRoot\System32\taskkill.exe" /PID $processText /T /F 2>$null | Out-Null
         Wait-Process -Id ([int]$processText) -Timeout 10 -ErrorAction SilentlyContinue
     }
 }
@@ -55,14 +59,12 @@ foreach ($rootFile in @('uninstall.ps1', 'アンインストール.cmd')) {
     if (Test-Path -LiteralPath $rootSource) { Copy-Item -LiteralPath $rootSource -Destination $rootDestination -Force }
 }
 if ($configHash -and (Get-ContentHash $configPath) -ne $configHash) { throw '既存設定の保持確認に失敗しました。' }
+foreach ($runtimeDirectory in @($targetApp, (Join-Path $targetApp 'storage-map'))) {
+    [System.IO.File]::WriteAllText((Join-Path $runtimeDirectory 'node-path.txt'), $nodeCommand.Source, [System.Text.Encoding]::Unicode)
+}
 if ($RegisterStartup) {
-    $startupLink = Join-Path ([Environment]::GetFolderPath('Startup')) 'PC Local Dashboard スマホ閲覧.lnk'
-    $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($startupLink)
-    $shortcut.TargetPath = "$env:SystemRoot\System32\wscript.exe"
-    $shortcut.Arguments = '"' + (Join-Path $targetApp 'viewer.vbs') + '"'
-    $shortcut.WorkingDirectory = $targetApp
-    $shortcut.Description = '設定で有効な場合だけスマホ閲覧サービスを起動'
-    $shortcut.Save()
+    . (Join-Path $PSScriptRoot 'windows-install.ps1')
+    Register-Dashboard -InstallDir $targetFull
 }
 if (-not $NoStart) { Start-Process -FilePath "$env:SystemRoot\System32\wscript.exe" -ArgumentList ('"' + (Join-Path $targetApp 'dashboard.vbs') + '"') -WindowStyle Hidden }
 Write-Output 'アプリ更新完了。設定・DB・スキャン結果・WattSealは保持しました。'

@@ -2,6 +2,10 @@
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 
 $installDir = Join-Path $env:LOCALAPPDATA 'PCPowerHistory'
+$installDir = [System.IO.Path]::GetFullPath($installDir)
+if ((Test-Path -LiteralPath $installDir) -and ((Get-Item -LiteralPath $installDir).Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
+    throw 'インストール先がリンクのため安全に削除できません。自動アンインストールを中止しました。'
+}
 $startupShortcut = Join-Path ([Environment]::GetFolderPath('Startup')) 'PC Local Dashboard 自動記録.lnk'
 $desktopShortcut = Join-Path ([Environment]::GetFolderPath('Desktop')) 'PC Local Dashboard.lnk'
 $pidPath = Join-Path $installDir 'app\dashboard.pid'
@@ -24,8 +28,9 @@ if (Test-Path -LiteralPath $pidPath) {
     $dashboardPid = Get-Content -LiteralPath $pidPath -ErrorAction SilentlyContinue
     if ($dashboardPid -match '^\d+$') {
         $dashboardProcess = Get-CimInstance Win32_Process -Filter "ProcessId=$dashboardPid" -ErrorAction SilentlyContinue
-        if ($dashboardProcess -and $dashboardProcess.CommandLine -match 'PCPowerHistory.+server\.js') {
-            Stop-Process -Id ([int]$dashboardPid) -Force -ErrorAction SilentlyContinue
+        $scriptPattern = '(?i)(?:^|[\s"])' + [regex]::Escape((Join-Path $installDir 'app\server.js')) + '(?:"|\s|$)'
+        if ($dashboardProcess -and $dashboardProcess.Name -eq 'node.exe' -and $dashboardProcess.CommandLine -match $scriptPattern) {
+            & "$env:SystemRoot\System32\taskkill.exe" /PID $dashboardPid /T /F 2>$null | Out-Null
         }
     }
 }
@@ -33,8 +38,9 @@ if (Test-Path -LiteralPath $storagePidPath) {
     $storagePid = Get-Content -LiteralPath $storagePidPath -ErrorAction SilentlyContinue
     if ($storagePid -match '^\d+$') {
         $storageProcess = Get-CimInstance Win32_Process -Filter "ProcessId=$storagePid" -ErrorAction SilentlyContinue
-        if ($storageProcess -and $storageProcess.CommandLine -match 'storage-map.+server\.js') {
-            Stop-Process -Id ([int]$storagePid) -Force -ErrorAction SilentlyContinue
+        $scriptPattern = '(?i)(?:^|[\s"])' + [regex]::Escape((Join-Path $installDir 'app\storage-map\server.js')) + '(?:"|\s|$)'
+        if ($storageProcess -and $storageProcess.Name -eq 'node.exe' -and $storageProcess.CommandLine -match $scriptPattern) {
+            & "$env:SystemRoot\System32\taskkill.exe" /PID $storagePid /T /F 2>$null | Out-Null
         }
     }
 }

@@ -43,7 +43,7 @@ const STORAGE_PORT = Number(process.env.PC_STORAGE_PORT || 17892);
 // Tailscale Serve は必ずこの読取専用口へ向ける。本体APIとは別のHTTPサーバーで、
 // loopback 経由でも権限を LAN として固定する。
 const READ_ONLY_PORT = Number(process.env.PC_POWER_READONLY_PORT || 17893);
-const APP_VERSION = '0.13.0';
+const APP_VERSION = '0.13.1';
 // 既定は「ブラウザーを閉じて約10分」。PC_POWER_IDLE_MSは動作確認用の上書き（通常は使わない）。
 const IDLE_EXIT_MS = Number(process.env.PC_POWER_IDLE_MS || 10 * 60 * 1000);
 
@@ -85,27 +85,6 @@ function jsonResponse(res, status, payload) {
   res.end(body);
 }
 
-// LAN（スマホ）へ返す内容から、個人情報につながる項目を外す。
-//  - DBやログの絶対パス
-//  - PC名（hostname）
-//  - ドライブのボリューム名（利用者が付けた名前）
-function redactForLan(payload) {
-  if (!payload || typeof payload !== 'object') return payload;
-  const clone = structuredClone(payload);
-  if (clone.database && typeof clone.database === 'object') {
-    if ('path' in clone.database) clone.database.path = null;
-    if (clone.database.hardware?.system?.hostname) delete clone.database.hardware.system.hostname;
-  }
-  if (clone.hardware?.system?.hostname) delete clone.hardware.system.hostname;
-  if ('databasePath' in clone) clone.databasePath = null;
-  if ('logDirectory' in clone) clone.logDirectory = null;
-  if ('rootPath' in clone) clone.rootPath = null;
-  for (const key of ['drives', 'physicalDisks']) {
-    if (Array.isArray(clone[key])) clone[key] = clone[key].map((drive) => ({ ...drive, label: null }));
-  }
-  clone.redactedForLan = true;
-  return clone;
-}
 
 function readBody(req, limit = 16384) {
   return new Promise((resolve, reject) => {
@@ -1087,7 +1066,7 @@ async function handleDashboardRequest(req, res, forcedKind = null) {
     }
     if (req.method === 'GET' && url.pathname === '/api/summary') {
       const payload = summaryPayload(url.searchParams, config);
-      jsonResponse(res, 200, isLan ? redactForLan(payload) : payload);
+      jsonResponse(res, 200, payload);
       return;
     }
     if (req.method === 'GET' && url.pathname === '/api/history') {
@@ -1115,12 +1094,12 @@ async function handleDashboardRequest(req, res, forcedKind = null) {
     if (req.method === 'GET' && url.pathname === '/api/system') {
       if (url.searchParams.get('brief') === '1') { jsonResponse(res, 200, systemBrief(config)); return; }
       const payload = await systemPayloadCached(config, url.searchParams.get('range') || '15m');
-      jsonResponse(res, 200, isLan ? redactForLan(payload) : payload);
+      jsonResponse(res, 200, payload);
       return;
     }
     if (req.method === 'GET' && url.pathname === '/api/data-status') {
       const payload = dataStatusPayload();
-      jsonResponse(res, 200, isLan ? redactForLan(payload) : payload);
+      jsonResponse(res, 200, payload);
       return;
     }
     if (req.method === 'GET' && url.pathname === '/api/access-info') {
@@ -1129,7 +1108,7 @@ async function handleDashboardRequest(req, res, forcedKind = null) {
     }
     if (req.method === 'GET' && url.pathname === '/api/storage-status') {
       const payload = await storageStatusPayload();
-      jsonResponse(res, 200, isLan ? redactForLan(payload) : payload);
+      jsonResponse(res, 200, payload);
       return;
     }
     if (req.method === 'GET' && url.pathname === '/api/logs') {
