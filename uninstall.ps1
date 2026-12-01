@@ -8,8 +8,7 @@ if ((Test-Path -LiteralPath $installDir) -and ((Get-Item -LiteralPath $installDi
 }
 $startupShortcut = Join-Path ([Environment]::GetFolderPath('Startup')) 'PC Local Dashboard 自動記録.lnk'
 $desktopShortcut = Join-Path ([Environment]::GetFolderPath('Desktop')) 'PC Local Dashboard.lnk'
-$pidPath = Join-Path $installDir 'app\dashboard.pid'
-$storagePidPath = Join-Path $installDir 'app\storage-map\storage-map.pid'
+$appDir = Join-Path $installDir 'app'
 
 Remove-Item -LiteralPath $startupShortcut -Force -ErrorAction SilentlyContinue
 Remove-Item -LiteralPath (Join-Path ([Environment]::GetFolderPath('Startup')) 'PC Local Dashboard スマホ閲覧.lnk') -Force -ErrorAction SilentlyContinue
@@ -24,24 +23,17 @@ $wattSealProcesses = @(Get-CimInstance Win32_Process -Filter "Name='WattSeal.exe
 foreach ($process in $wattSealProcesses) {
     Stop-Process -Id $process.ProcessId -Force -ErrorAction SilentlyContinue
 }
-if (Test-Path -LiteralPath $pidPath) {
-    $dashboardPid = Get-Content -LiteralPath $pidPath -ErrorAction SilentlyContinue
-    if ($dashboardPid -match '^\d+$') {
-        $dashboardProcess = Get-CimInstance Win32_Process -Filter "ProcessId=$dashboardPid" -ErrorAction SilentlyContinue
-        $scriptPattern = '(?i)(?:^|[\s"])' + [regex]::Escape((Join-Path $installDir 'app\server.js')) + '(?:"|\s|$)'
-        if ($dashboardProcess -and $dashboardProcess.Name -eq 'node.exe' -and $dashboardProcess.CommandLine -match $scriptPattern) {
-            & "$env:SystemRoot\System32\taskkill.exe" /PID $dashboardPid /T /F 2>$null | Out-Null
-        }
-    }
-}
-if (Test-Path -LiteralPath $storagePidPath) {
-    $storagePid = Get-Content -LiteralPath $storagePidPath -ErrorAction SilentlyContinue
-    if ($storagePid -match '^\d+$') {
-        $storageProcess = Get-CimInstance Win32_Process -Filter "ProcessId=$storagePid" -ErrorAction SilentlyContinue
-        $scriptPattern = '(?i)(?:^|[\s"])' + [regex]::Escape((Join-Path $installDir 'app\storage-map\server.js')) + '(?:"|\s|$)'
-        if ($storageProcess -and $storageProcess.Name -eq 'node.exe' -and $storageProcess.CommandLine -match $scriptPattern) {
-            & "$env:SystemRoot\System32\taskkill.exe" /PID $storagePid /T /F 2>$null | Out-Null
-        }
+$ownedScripts = @{ 'dashboard.pid' = 'server.js'; 'storage-map\storage-map.pid' = 'storage-map\server.js'; 'telemetry.pid' = 'telemetry.js' }
+foreach ($relative in $ownedScripts.Keys) {
+    $pidFile = Join-Path $appDir $relative
+    if (-not (Test-Path -LiteralPath $pidFile)) { continue }
+    $id = (Get-Content -LiteralPath $pidFile -Raw -ErrorAction SilentlyContinue).Trim()
+    if ($id -notmatch '^\d+$') { continue }
+    $owned = Get-CimInstance Win32_Process -Filter "ProcessId=$id" -ErrorAction SilentlyContinue
+    $scriptPattern = '(?i)(?:^|[\s"])' + [regex]::Escape((Join-Path $appDir $ownedScripts[$relative])) + '(?:"|\s|$)'
+    if ($owned -and $owned.Name -eq 'node.exe' -and $owned.CommandLine -match $scriptPattern) {
+        & "$env:SystemRoot\System32\taskkill.exe" /PID $id /T /F 2>$null | Out-Null
+        Wait-Process -Id ([int]$id) -Timeout 10 -ErrorAction SilentlyContinue
     }
 }
 

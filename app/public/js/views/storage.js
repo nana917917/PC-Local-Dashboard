@@ -65,6 +65,17 @@ export function createStorageView(state) {
     trendDrive.replaceChildren(...drives.map((drive) => new Option(drive, drive)));
     trendDrive.disabled = !drives.length;
     if (drives.includes(previous)) trendDrive.value = previous;
+    const ranking = drives.map((drive) => {
+      const history = rows.filter((row) => row.drive === drive);
+      if (history.length < 2 || history[0].total !== history.at(-1).total) return null;
+      const first = history[0];
+      const last = history.at(-1);
+      return { drive, diff: first.free - last.free, from: first.day, to: last.day };
+    }).filter(Boolean).sort((a, b) => Math.abs(b.diff) - Math.abs(a.diff));
+    byId('storageGrowth').innerHTML = ranking.length
+      ? `<details class="saved-comparison"><summary>容量の増減</summary><div class="table-wrap"><table><thead><tr><th>ドライブ</th><th>使用量の増減</th><th>記録範囲</th></tr></thead><tbody>
+        ${ranking.map((row) => `<tr><th scope="row">${escapeHtml(row.drive)}</th><td>${row.diff < 0 ? '−' : row.diff ? '+' : ''}${bytes(Math.abs(row.diff))}</td><td>${escapeHtml(row.from)} 〜 ${escapeHtml(row.to)}</td></tr>`).join('')}
+        </tbody></table></div></details>` : '';
     drawTrend();
   }
   trendDrive.addEventListener('change', drawTrend);

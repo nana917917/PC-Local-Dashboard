@@ -7,10 +7,31 @@ const byId = (id) => document.getElementById(id);
 const CALC_FIELDS = ['electricityRate', 'sensorFactor', 'wallCalibration', 'baseWatts', 'monitorWatts', 'monthlyBudget',
   'offPeakFrom', 'offPeakTo', 'offPeakRate'];
 const DISPLAY_FIELDS = ['defaultRange', 'displayUnit', 'updateIntervalSeconds', 'thresholdWatts', 'idleWatts'];
+const RECORDING_FIELDS = {
+  activityTracking: ['activity', '操作・離席'], networkTracking: ['latency', 'Ping'], wifiTracking: ['wifi', 'Wi-Fi'],
+  sensorTracking: ['sensors', 'センサー'], driveTracking: ['drives', '容量'], diskHealthTracking: ['diskHealth', 'ディスク'],
+  inventoryTracking: ['inventory', 'PC構成'],
+};
 
 export function createSettingsView(state, helpers) {
   let access = null;
   let logKind = 'normal';
+  async function loadRecordingStatus() {
+    const host = byId('recordingStatus');
+    try {
+      const { recent } = await getJson('/api/recording-status');
+      const rows = Object.values(RECORDING_FIELDS).filter(([key]) => recent[key])
+        .map(([key, label]) => `${label} ${dateTime(recent[key], { short: true })}`);
+      host.textContent = rows.length ? `最終記録　${rows.join(' / ')}` : '追加記録はまだありません。';
+    } catch (error) { if (error.name !== 'AbortError') host.textContent = error.message; }
+  }
+  byId('refreshRecordingStatus').addEventListener('click', loadRecordingStatus);
+  byId('restartRecording').addEventListener('click', async () => {
+    try {
+      const result = await postJson('/api/recording/start', {});
+      byId('recordingStatus').textContent = result.enabled ? '起動を要求しました。少し待ってから状態を更新できます。' : '記録する項目を選んで保存してください。';
+    } catch (error) { byId('recordingStatus').textContent = error.message; }
+  });
 
   byId('calculateCalibration').addEventListener('click', () => {
     const sensor = Number(byId('calibrationSensor').value);
@@ -40,6 +61,7 @@ export function createSettingsView(state, helpers) {
       renderAccess(accessInfo, config);
       applyReadOnly(!accessInfo.canWrite);
       await loadLogs();
+      if (byId('recordingSettings').classList.contains('active')) await loadRecordingStatus();
       byId('settingsDialog').showModal();
     } catch (error) {
       helpers.setStatus(`設定を開けませんでした: ${error.message}`, 'error');
@@ -47,6 +69,7 @@ export function createSettingsView(state, helpers) {
   }
 
   function fillForm(config) {
+    for (const key of Object.keys(RECORDING_FIELDS)) byId(key).checked = config[key] === true;
     for (const key of [...CALC_FIELDS, ...DISPLAY_FIELDS]) {
       if (byId(key)) byId(key).value = config[key] ?? '';
     }
@@ -143,6 +166,7 @@ export function createSettingsView(state, helpers) {
       return;
     }
     for (const key of DISPLAY_FIELDS) payload[key] = byId(key).value;
+    for (const key of Object.keys(RECORDING_FIELDS)) payload[key] = byId(key).checked;
     payload.gameKeywords = byId('gameKeywords').value;
     payload.appCategoryMap = byId('appCategoryMap').value;
     payload.lanAccess = byId('lanAccess').checked;
@@ -257,5 +281,6 @@ export function createSettingsView(state, helpers) {
     loadLogs,
     setLogKind,
     applyReadOnly,
+    loadRecordingStatus,
   };
 }

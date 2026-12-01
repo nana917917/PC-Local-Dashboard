@@ -316,6 +316,15 @@
         </div>
       </div>
       <p id="sessionNote" class="chart-note"></p>
+      <details class="panel local-only" id="recordedUsage">
+        <summary>操作・離席の記録</summary>
+        <div class="inline-action"><label>期間
+          <select id="recordedUsageDays"><option value="1">今日</option><option value="7">直近7日</option></select></label>
+          <button type="button" id="reloadRecordedUsage">更新</button>
+        </div>
+        <p id="recordedUsageStatus" class="muted" role="status"></p>
+        <div id="recordedUsageBody"></div>
+      </details>
       <section class="panel activity-overview">
         <div class="panel-heading"><h2>低負荷と使用時間</h2><span class="muted">電力からの推定・入力操作は未記録</span></div>
         <div id="activitySummary" class="activity-summary"></div>
@@ -400,7 +409,15 @@
         <div id="analysisResult" hidden>
           <label class="analysis-cursor">確認する時刻 <input id="analysisCursor" type="range" min="0" max="0" value="0"></label>
           <dl class="detail-list analysis-values" id="analysisValues"></dl>
+          <div id="recordedContext" class="local-only">
+            <div id="analysisStateLegend" class="state-legend" hidden><span class="active">操作あり</span><span class="away">離席</span><span class="locked">ロック</span></div>
+            <div id="analysisStateStrip" class="state-strip" aria-label="操作状態のタイムライン" hidden></div>
+            <p id="analysisActivity"></p>
+            <button id="inspectBackground" type="button" hidden>この区間のバックグラウンド処理</button>
+            <div id="analysisBackground" role="status"></div>
+          </div>
           <div id="analysisCharts"></div>
+          <div class="local-only" id="observationEvents"></div>
           <div id="analysisEvents"></div>
         </div>
       </section>
@@ -426,6 +443,7 @@
         <label>ドライブ <select id="storageTrendDrive"></select></label>
         <div class="chart-wrap storage-history-chart"><canvas id="storageTrendChart" height="160" role="img" aria-label="ドライブ空き容量の履歴"></canvas></div>
         <p id="storageTrendStatus" class="muted" role="status"></p>
+        <div id="storageGrowth"></div>
       </details>
       <details class="panel local-only">
         <summary>物理ディスクの温度・状態</summary>
@@ -467,6 +485,7 @@
         <button type="button" data-settings-view="calculation" class="active">計算</button>
         <button type="button" data-settings-view="display">表示</button>
         <button type="button" data-settings-view="category">分類</button>
+        <button type="button" data-settings-view="recording">自動記録</button>
         <button type="button" data-settings-view="data">データ</button>
         <button type="button" data-settings-view="network">LAN</button>
         <button type="button" data-settings-view="logs">ログ</button>
@@ -532,6 +551,23 @@
         </div>
         <p class="help">分類キーワードは過去データにもそのまま反映されます。未分類は「その他・未分類」として残します。</p>
         <p class="help">分類の種類: ゲーム / ブラウザー / 動画・音楽 / 開発 / 仕事・制作 / ファイル処理 / 通話・連絡 / Windows・常駐 / その他</p>
+      </section>
+
+      <section id="recordingSettings" class="settings-view">
+        <p class="help">有効にした項目は画面を閉じても記録します。データはこのPCに保存されます。</p>
+        <div class="recording-options">
+          <label><input id="activityTracking" type="checkbox"> 前面アプリ・操作・離席・ロック <small>5秒ごと。タイトルや入力内容は取得しません。</small></label>
+          <label><input id="networkTracking" type="checkbox"> 定期Ping <small>5分ごとにゲートウェイと1.1.1.1へ各最大8回。</small></label>
+          <label><input id="wifiTracking" type="checkbox"> Wi-Fi品質 <small>2分ごと。SSIDや接続先アドレスは保存しません。</small></label>
+          <label><input id="sensorTracking" type="checkbox"> 温度・クロック・ファン <small>2分ごと。対応センサーのみ。</small></label>
+          <label><input id="driveTracking" type="checkbox"> ドライブの空き容量 <small>1日1件。フォルダのスキャンは実行しません。</small></label>
+          <label><input id="diskHealthTracking" type="checkbox"> 物理ディスクの健康情報 <small>6時間ごと。温度やSMARTはWindowsが返す項目のみ。</small></label>
+          <label><input id="inventoryTracking" type="checkbox"> PC構成・ドライバー・電源プラン <small>6時間ごとに確認し、変化があったときに保存。</small></label>
+        </div>
+        <div class="dialog-actions in-section"><button type="submit" class="button">保存</button>
+          <button id="restartRecording" class="button secondary" type="button">記録を起動</button>
+          <button id="refreshRecordingStatus" class="button secondary" type="button">状態を更新</button></div>
+        <p id="recordingStatus" role="status" class="help"></p>
       </section>
 
       <section id="dataSettings" class="settings-view">

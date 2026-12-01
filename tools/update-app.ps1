@@ -22,14 +22,15 @@ if ($nodeVersion -lt [version]'22.5.0') { throw 'Node.js 22.5以降が必要で�
 $backupRoot = Join-Path $targetFull ('updates\before-update-' + (Get-Date -Format 'yyyyMMdd-HHmmss-fff'))
 New-Item -ItemType Directory -Path $backupRoot -Force | Out-Null
 
-# 記録エンジンには触れず、この配置先の表示プロセスだけを終了する。
-foreach ($relative in @('dashboard.pid', 'storage-map\storage-map.pid')) {
+# WattSealは継続。更新対象の表示・追加記録プロセスだけを終了する。
+$ownedScripts = @{ 'dashboard.pid' = 'server.js'; 'storage-map\storage-map.pid' = 'storage-map\server.js'; 'telemetry.pid' = 'telemetry.js' }
+foreach ($relative in $ownedScripts.Keys) {
     $pidFile = Join-Path $targetApp $relative
     if (-not (Test-Path -LiteralPath $pidFile)) { continue }
     $processText = (Get-Content -LiteralPath $pidFile -Raw).Trim()
     if ($processText -notmatch '^\d+$') { continue }
     $ownedProcess = Get-CimInstance Win32_Process -Filter "ProcessId=$processText" -ErrorAction SilentlyContinue
-    $expectedScript = if ($relative -like 'storage-map*') { Join-Path $targetApp 'storage-map\server.js' } else { Join-Path $targetApp 'server.js' }
+    $expectedScript = Join-Path $targetApp $ownedScripts[$relative]
     $scriptPattern = '(?i)(?:^|[\s"])' + [regex]::Escape($expectedScript) + '(?:"|\s|$)'
     if ($ownedProcess -and $ownedProcess.Name -eq 'node.exe' -and $ownedProcess.CommandLine -match $scriptPattern) {
         & "$env:SystemRoot\System32\taskkill.exe" /PID $processText /T /F 2>$null | Out-Null

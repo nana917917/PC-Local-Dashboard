@@ -5,7 +5,60 @@ import { dateTime, duration, energy, escapeHtml, integer, money, watts } from '.
 
 const byId = (id) => document.getElementById(id);
 
-export function createSessionsView(state) {
+export function createSessionsView(state, inspect) {
+  const recorded = byId('recordedUsage');
+  const days = byId('recordedUsageDays');
+  const body = byId('recordedUsageBody');
+  const status = byId('recordedUsageStatus');
+  const states = { active: '操作あり', away: '離席', locked: 'ロック' };
+  let loading = 0;
+
+  async function loadRecorded() {
+    if (!recorded.open || !state.access?.canWrite) return;
+    const request = ++loading;
+    status.textContent = '集計中…';
+    try {
+      const data = await getJson('/api/recorded-usage', { days: days.value });
+      if (request !== loading) return;
+      if (!Object.values(data.activity).some((row) => row.seconds) && !data.history?.days.length) {
+        body.replaceChildren();
+        status.textContent = 'この期間に記録がありません。設定の「自動記録」から有効にできます。';
+        return;
+      }
+      const note = data.history?.elevated
+        ? `離席中の平均電力が過去${data.history.baselineDays}日の基準 ${watts(data.history.baseline)} Wより高くなっています。` : '';
+      status.textContent = [data.truncated ? '記録が多いため、直近の区間を集計しています。' : '操作ありは直近2分に入力があった状態です。', note].filter(Boolean).join(' ');
+      const summaries = Object.entries(data.activity).map(([key, row]) => `<tr><th scope="row">${states[key]}</th>
+        <td>${duration(row.seconds)}</td><td>${row.powerSeconds ? duration(row.powerSeconds) : '—'}</td>
+        <td>${row.powerSeconds ? duration(row.lowSeconds) : '—'}</td>
+        <td>${row.averageWatts == null ? '—' : `${watts(row.averageWatts)} W`}</td>
+        <td>${row.powerSeconds ? `${money(row.cost)}円` : '—'}</td></tr>`).join('');
+      const apps = data.applications.map((app) => `<tr><th scope="row">${escapeHtml(app.app)}</th>
+        <td>${app.category === 'game' ? 'ゲーム' : 'アプリ'}</td><td>${duration(app.seconds)}</td></tr>`).join('');
+      const spans = data.spans.map((span) => `<tr><td>${dateTime(span.start, { short: true })}</td>
+        <td>${states[span.state]}</td><td>${escapeHtml(span.app || '—')}</td><td>${duration((span.end - span.start) / 1000)}</td>
+        <td><button type="button" data-usage-start="${span.start}" data-usage-end="${span.end}">分析</button></td></tr>`).join('');
+      const history = (data.history?.days || []).slice().reverse().map(({ day, activity: { away } }) => `<tr><th scope="row">${escapeHtml(day)}</th>
+        <td>${duration(away.seconds)}</td><td>${away.powerSeconds ? duration(away.powerSeconds) : '—'}</td>
+        <td>${away.averageWatts == null ? '—' : `${watts(away.averageWatts)} W`}</td>
+        <td>${away.powerSeconds ? `${money(away.cost)}円` : '—'}</td></tr>`).join('');
+      body.innerHTML = `<div class="table-wrap"><table><thead><tr><th>状態</th><th>観測時間</th><th>電力の記録</th><th>低負荷</th><th>平均電力</th><th>推定料金</th></tr></thead>
+        <tbody>${summaries}</tbody></table></div>
+        <details class="saved-comparison"><summary>前面アプリ・ゲーム</summary>${apps ? `<div class="table-wrap"><table><thead><tr><th>名前</th><th>分類</th><th>前面時間</th></tr></thead><tbody>${apps}</tbody></table></div>` : '<p>前面アプリの記録がありません。</p>'}</details>
+        <details class="saved-comparison"><summary>タイムライン</summary><div class="table-wrap"><table><thead><tr><th>開始</th><th>状態</th><th>アプリ</th><th>時間</th><th>詳細</th></tr></thead><tbody>${spans}</tbody></table></div></details>
+        ${history ? `<details class="saved-comparison"><summary>日別の離席電力（直近30日）</summary><div class="table-wrap"><table><thead>
+          <tr><th>日付</th><th>離席時間</th><th>電力の記録</th><th>平均電力</th><th>推定料金</th></tr></thead><tbody>${history}</tbody></table></div></details>` : ''}`;
+    } catch (error) {
+      if (request === loading) status.textContent = error.name === 'AbortError' ? '更新すると再試行できます。' : error.message;
+    }
+  }
+  recorded.addEventListener('toggle', loadRecorded);
+  days.addEventListener('change', loadRecorded);
+  byId('reloadRecordedUsage').addEventListener('click', loadRecorded);
+  body.addEventListener('click', (event) => {
+    const button = event.target.closest('[data-usage-start]');
+    if (button) inspect(Number(button.dataset.usageStart), Number(button.dataset.usageEnd));
+  });
   const reference = byId('idleReferenceButton');
   reference.addEventListener('click', async () => {
     const host = byId('idleReferenceResult');

@@ -1,6 +1,6 @@
 {
   "name": "pc-local-dashboard",
-  "version": "0.14.0-rc.2",
+  "version": "0.14.0-rc.3",
   "private": true,
   "description": "Local Windows dashboard for PC power, storage usage, and system status",
   "license": "MIT",
@@ -10,6 +10,6 @@
   "scripts": {
     "start": "node app/server.js",
     "check": "node tests/check-static.js",
-    "test": "npm run check && node --test tests/api.test.js tests/unit.test.js tests/storage-cache.test.js tests/activity.test.js && powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/windows-install.test.ps1"
+    "test": "npm run check && node --test tests/api.test.js tests/unit.test.js tests/storage-cache.test.js tests/activity.test.js tests/telemetry.test.js && powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/windows-install.test.ps1"
   }
 }

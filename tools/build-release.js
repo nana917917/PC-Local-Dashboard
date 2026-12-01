@@ -33,7 +33,7 @@ const FORBIDDEN_PATTERNS = [
   { pattern: /WattSeal\.exe$/i, reason: '同梱しない計測エンジン' },
   { pattern: /(^|\/)node_modules(\/|$)/, reason: '依存関係（同梱不要）' },
   { pattern: /(^|\/)\.env/i, reason: '環境変数・秘密情報' },
-  { pattern: /(dashboard|storage-map)\.pid$/i, reason: '実行中PID' },
+  { pattern: /(dashboard|storage-map|telemetry)\.pid$/i, reason: '実行中PID' },
   { pattern: /node-path\.txt$/i, reason: '端末固有のパス' },
   { pattern: /setup-log\.txt$/i, reason: 'セットアップログ（個人環境の情報）' },
   { pattern: /(^|\/)storage-map\/data(\/|$)/, reason: '容量スキャン結果（個人環境の情報）' },

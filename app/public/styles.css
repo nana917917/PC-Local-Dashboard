@@ -618,6 +618,22 @@ details.panel > summary { padding-block: 4px; }
 .storage-history-chart { min-height: 0; margin-top: 8px; }
 .analysis-controls .segmented { align-self: center; }
 .notice { font-size: .77rem; padding: 8px 0; }
+.recording-options { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%, 225px),1fr)); gap: 8px 14px; }
+#recordingSettings .recording-options label { display: block; padding-block: 8px; line-height: 1.4; }
+.recording-options small { display: block; color: var(--muted); padding-left: 22px; }
+.state-strip { position: relative; height: 20px; background: var(--panel); margin-block: 10px; }
+.state-strip button { position: absolute; top: 0; height: 100%; padding: 0; min-width: 1px; border: 0; border-radius: 0; }
+.state-strip button.active { background: #4aa8ff; }
+.state-strip button.away { background: #e0ac5c; }
+.state-strip button.locked { background: #8379bd; }
+.state-legend { display: flex; flex-wrap: wrap; gap: 10px; color: var(--muted); font-size: .8rem; margin-top: 10px; }
+.state-legend span::before { content: ''; display: inline-block; width: 10px; height: 8px; margin-right: 5px; background: var(--state-color); }
+.state-legend .active { --state-color: #4aa8ff; }
+.state-legend .away { --state-color: #e0ac5c; }
+.state-legend .locked { --state-color: #8379bd; }
+.event-row { background: transparent; border: 0; color: var(--text); padding: 4px 0; cursor: pointer; }
+.event-row:hover { color: var(--blue); }
+#analysisBackground { color: var(--muted); margin-block: 6px; }
 body:not([data-view="home"]):not([data-view="history"]) .shell > .notice { display: none; }
 @media (max-width: 1049px) {
   .main-tabs { grid-template-columns: repeat(6,minmax(0,1fr)); }

@@ -280,9 +280,9 @@ function networkItems(db) {
   }));
 }
 
-async function systemPayload({ db, range = '15m', collectorPath }) {
+async function systemPayload({ db, range = '15m', collectorPath, gpuOverride }) {
   const [gpu, drives, windows] = await Promise.all([
-    gpuStatus(),
+    gpuOverride ?? gpuStatus(),
     driveStatus(),
     windowsSensors(collectorPath),
   ]);

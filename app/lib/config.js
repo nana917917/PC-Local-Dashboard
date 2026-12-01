@@ -7,6 +7,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { normalizeNetworkList } = require('./security');
 const { HOUR_MS, terms, advanceProfiles } = require('./power-profiles');
+const { FLAGS } = require('./telemetry-store');
 
 const APP_CATEGORIES = Object.freeze([
   { key: 'game', label: 'ゲーム' },
@@ -56,6 +57,7 @@ const DEFAULT_CONFIG = Object.freeze({
   offPeakFrom: null,
   offPeakTo: null,
   offPeakRate: null,
+  ...Object.fromEntries(FLAGS.map((key) => [key, false])),
 });
 
 function numberInRange(value, fallback, min, max) {
@@ -151,6 +153,7 @@ function normalizeConfig(source = {}, includeProfiles = true) {
     offPeakFrom: scheduledRate ? offPeakFrom : null,
     offPeakTo: scheduledRate ? offPeakTo : null,
     offPeakRate: scheduledRate ? offPeakRate : null,
+    ...(includeProfiles ? Object.fromEntries(FLAGS.map((key) => [key, booleanValue(source[key], false)])) : {}),
     ...(includeProfiles ? { powerProfiles: normalizeProfiles(source.powerProfiles) } : {}),
   };
 }

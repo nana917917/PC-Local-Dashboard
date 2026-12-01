@@ -2,7 +2,7 @@
 function Register-Dashboard {
     param(
         [Parameter(Mandatory=$true)][string]$InstallDir,
-        [string]$Version = '0.14.0-rc.2',
+        [string]$Version = '0.14.0-rc.3',
         [string]$StartupDir = [Environment]::GetFolderPath('Startup'),
         [string]$DesktopDir = [Environment]::GetFolderPath('Desktop'),
         [string]$UninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\PCLocalDashboard'

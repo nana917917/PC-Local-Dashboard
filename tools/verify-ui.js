@@ -8,11 +8,12 @@ const assert = require('node:assert/strict');
 const { spawn, execFileSync } = require('node:child_process');
 const { DatabaseSync } = require('node:sqlite');
 const { createFixture, insertSample } = require('../tests/fixtures');
+const { openTelemetry, observation } = require('../app/lib/telemetry-store');
 const { formatDateInput } = require('../app/lib/time');
 const { chromium } = require('playwright');
 const root = path.resolve(__dirname, '..');
 const baseline = process.argv.includes('--baseline');
-const sourceRoot = baseline ? path.join(root, '_scratch', 'baseline-rc1') : root;
+const sourceRoot = baseline ? path.join(root, '_scratch', 'baseline-rc2') : root;
 const collectorPids = String(process.env.VERIFY_COLLECTOR_PIDS || '').split(',').map(Number);
 const dir = path.join(root, '_scratch', `verification-${Date.now()}`);
 fs.mkdirSync(dir, { recursive: true });
@@ -27,6 +28,26 @@ for (let minute = 10; minute >= 1; minute--) {
 db.exec(`UPDATE network_data SET download_speed_mb_s=(id % 13) * 0.27,upload_speed_mb_s=(id % 7) * 0.1;
   UPDATE disk_data SET read_usage_mb_s=(id % 19) * 0.3,write_usage_mb_s=(id % 12) * 0.23`);
 db.close();
+if (!baseline) {
+  const mock = openTelemetry(path.join(path.dirname(fixture.configPath), 'telemetry.db'), true);
+  const state = mock.prepare('INSERT INTO activity VALUES (?, ?, ?, ?)');
+  state.run(first - 38 * 60000, first - 27 * 60000, 'active', 'example-editor.exe');
+  state.run(first - 27 * 60000, first - 12 * 60000, 'away', null);
+  state.run(first - 12 * 60000, first - 7 * 60000, 'locked', null);
+  state.run(first - 7 * 60000, first - 2000, 'active', 'terraria.exe');
+  for (let n = 30; n >= 1; n -= 2) {
+    observation(mock, 'sensors', first - n * 60000, { cpuTemp: 50 + (n % 7), gpuTemp: 42 + (n % 11), cpuClock: 3100 + n * 20, gpuClock: 1210 + n * 30 });
+    observation(mock, 'wifi', first - n * 60000, { connected: n !== 20, bandGHz: 5, signalPercent: 88 - (n % 16), receiveMbps: 720, sendMbps: 480 });
+    const router = { sent: 8, received: 8, lossPercent: 0, medianMs: 2, p95Ms: 4, jitterMs: 0.5 };
+    if (n % 4 === 2) observation(mock, 'latency', first - n * 60000, {
+      router, external: { ...router, medianMs: 18, p95Ms: n === 10 ? 115 : 20 + n, lossPercent: n === 10 ? 12.5 : 0 },
+    });
+  }
+  for (let days = 8; days >= 1; days--) {
+    observation(mock, 'drives', first - days * 86400000, { drives: [{ drive: 'C:', total: 536870912000, free: 193273528320 - (8 - days) * 2147483648 }] });
+  }
+  mock.close();
+}
 const port = Number(process.env.VERIFY_PORT || 18911);
 const reader = port + 2;
 const storagePort = port + 1;
@@ -51,9 +72,13 @@ async function waitPort(number) {
 }
 function sample(pid) {
   const selected = [pid, ...collectorPids].filter((id) => Number.isSafeInteger(id) && id > 0);
-  const filter = selected.map((id) => `ProcessId=${id}`).join(' OR ');
-  const command = `$rows=@(Get-CimInstance Win32_Process -Filter '${filter}' | ForEach-Object {
-    [pscustomobject]@{pid=$_.ProcessId; cpuMs=([double]$_.KernelModeTime+[double]$_.UserModeTime)/10000;
+  const command = `$all=@(Get-CimInstance Win32_Process);
+    $ids=@(${selected.join(',')});
+    $browser=@($all | Where-Object { $_.ParentProcessId -eq ${process.pid} -and $_.Name -match '^(msedge|chrome)\\.exe$' } | ForEach-Object ProcessId);
+    foreach($pass in 1..4) { $browser+=@($all | Where-Object { $browser -contains $_.ParentProcessId } | ForEach-Object ProcessId) }
+    $rows=@($all | Where-Object { $ids -contains $_.ProcessId -or $browser -contains $_.ProcessId -or $_.ParentProcessId -eq ${pid} } | ForEach-Object {
+    [pscustomobject]@{pid=$_.ProcessId; group=if($browser -contains $_.ProcessId){'browser'}elseif($_.ParentProcessId -eq ${pid}){'dashboard-child'}elseif($_.ProcessId -eq ${pid}){'dashboard'}else{'wattseal'};
+      cpuMs=([double]$_.KernelModeTime+[double]$_.UserModeTime)/10000;
       memory=[double]$_.WorkingSetSize; read=[double]$_.ReadTransferCount; write=[double]$_.WriteTransferCount}
   }); ConvertTo-Json -InputObject $rows -Compress`;
   const text = execFileSync('powershell.exe', ['-NoProfile', '-Command', command], { encoding: 'utf8' });
@@ -71,7 +96,7 @@ async function measure(label, pid) {
   const rows = after.flatMap((current) => {
     const prior = before.find((row) => row.pid === current.pid);
     if (!prior) return [];
-    return [{ process: current.pid === pid ? 'dashboard' : 'installed WattSeal process tree',
+    return [{ process: current.group,
       cpuPercentOneCore: +((current.cpuMs - prior.cpuMs) / elapsed * 100).toFixed(2),
       memoryMiB: +(current.memory / 1048576).toFixed(1), readBytes: current.read - prior.read, writeBytes: current.write - prior.write }];
   });
@@ -113,6 +138,28 @@ async function main() {
     report.response.push({ route, firstMs: ms[0], repeatedMs: ms.slice(1).sort((a, b) => a - b)[1] });
   }
   if (baseline) return;
+  const maskDrives = (rows) => (rows || []).map((row, index) => ({ ...row, label: `サンプル ${index + 1}` }));
+  await desktop.route('**/api/system?*', async (route) => {
+    const response = await route.fetch();
+    const data = await response.json();
+    if (data.cpu) data.cpu.name = 'Example CPU';
+    if (data.gpu) data.gpu.name = 'Example GPU';
+    data.drives = maskDrives(data.drives);
+    data.hardware = { system: { os: 'Windows 11（サンプル）' } };
+    await route.fulfill({ response, json: data });
+  });
+  await desktop.route('**/api/storage-status', async (route) => {
+    const response = await route.fetch();
+    const data = await response.json();
+    data.currentDrives = maskDrives(data.currentDrives);
+    await route.fulfill({ response, json: data });
+  });
+  await desktop.route('**/api/drives', async (route) => {
+    const response = await route.fetch();
+    const data = await response.json();
+    data.drives = maskDrives(data.drives);
+    await route.fulfill({ response, json: data });
+  });
   await page.getByRole('button', { name: '電力・料金', exact: true }).click();
   await page.waitForFunction(() => document.getElementById('historyBrief').textContent.includes('平均'));
   await page.locator('#historyZoomIn').click();
@@ -134,6 +181,10 @@ async function main() {
   assert.match(await page.locator('#savingsResult').textContent(), /12か月/);
   await page.getByRole('button', { name: '使用状況', exact: true }).click();
   await page.waitForFunction(() => document.getElementById('activitySummary').textContent.includes('今日'));
+  await page.locator('#recordedUsage > summary').click();
+  await page.waitForFunction(() => document.getElementById('recordedUsageBody').textContent.includes('前面アプリ・ゲーム'));
+  await page.locator('#recordedUsageBody summary').first().click();
+  assert.match(await page.locator('#recordedUsageBody').textContent(), /example-editor.exe/);
   await page.screenshot({ path: path.join(dir, 'desktop-activity.png'), fullPage: true });
   report.checks.push('desktop home, history zoom/tap, two custom periods, savings simulation, activity');
   await page.locator('[data-view="system"]').click();
@@ -141,14 +192,24 @@ async function main() {
   await page.screenshot({ path: path.join(dir, 'desktop-system.png'), fullPage: true });
   await page.locator('[data-view="analysis"]').click();
   await page.locator('#analysisValues').waitFor();
+  await page.locator('#analysisStateStrip button.away').click();
+  assert.match(await page.locator('#analysisActivity').textContent(), /離席/);
+  await page.locator('#inspectBackground').click();
+  await page.waitForFunction(() => !document.getElementById('analysisBackground').textContent.includes('集計中'));
   const powerChart = page.locator('#analysisCharts canvas').first();
   await powerChart.click({ position: { x: 180, y: 50 } });
   assert.ok(await page.locator('#analysisCharts .chart-crosshair:not(.hidden)').count() >= 2);
   await page.locator('#analysisLoadEvents').click();
   await page.locator('#analysisEvents h3').waitFor();
   assert.doesNotMatch(await page.locator('#analysisEvents').textContent(), /取得できませんでした/);
+  await page.locator('#observationEvents button').first().click();
   await noOverflow(page, 'desktop analysis');
   await page.screenshot({ path: path.join(dir, 'desktop-analysis.png'), fullPage: true });
+  await page.locator('#settingsButton').click();
+  await page.locator('[data-settings-view="recording"]').click();
+  assert.equal(await page.locator('#activityTracking').isChecked(), false);
+  await page.screenshot({ path: path.join(dir, 'desktop-recording.png'), fullPage: true });
+  await page.locator('#closeSettings').click();
   report.checks.push('shared chart cursor and on-demand Windows events');
   await phone.waitForFunction(() => document.body.classList.contains('read-only'));
   await phone.waitForFunction(() => document.getElementById('homeMemory').textContent.includes('GB'));
@@ -163,6 +224,7 @@ async function main() {
     if (view === 'analysis') {
       await phone.locator('#analysisValues').waitFor();
       assert.equal(await phone.locator('#analysisLoadEvents').isVisible(), false);
+      assert.equal(await phone.locator('#analysisStateStrip').isVisible(), false);
       assert.equal(await phone.locator('#diagnoseNetwork').isVisible(), false);
     }
     await noOverflow(phone, `phone ${view}`);
@@ -196,7 +258,7 @@ async function main() {
   await page.locator('#storageFrame').waitFor();
   await page.locator('#storageTrend summary').click();
   await page.locator('#recordStorage').click();
-  await page.waitForFunction(() => document.getElementById('storageTrendStatus').textContent.includes('最新の空き容量'));
+  await page.waitForFunction(() => document.getElementById('storageTrendStatus').textContent.includes('日分'));
   await page.screenshot({ path: path.join(dir, 'desktop-storage.png'), fullPage: true });
   storage.kill(); report.checks.push('two real folder scans and cached selection');
   const target = path.join(dir, '日本語 更新先'); const targetApp = path.join(target, 'app'); fs.mkdirSync(targetApp, { recursive: true });

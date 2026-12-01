@@ -144,12 +144,16 @@ describe('リバースプロキシ用の読取専用入口', () => {
         }
       }
       for (const route of ['/api/admin-session', '/api/backup/db', '/api/logs', '/api/export', '/api/export.json', '/api/open-storage',
-        '/api/experiments', '/api/storage-history', '/api/latency-history']) assert.equal((await request(reader, route)).statusCode, 403, route);
+        '/api/experiments', '/api/storage-history', '/api/latency-history', '/api/recording-status',
+        '/api/observations', '/api/recorded-usage', '/api/background-apps']) assert.equal((await request(reader, route)).statusCode, 403, route);
       for (const route of ['/../server.js', '/%2e%2e/%2e%2e/server.js', '/js/../../config.json']) {
         const response = await request(reader, route); assert.notEqual(response.statusCode, 200, route); assert.ok(!response.body.includes(fixture.dbPath));
       }
       const config = JSON.parse((await request(reader, '/api/settings')).body);
       assert.equal(config.appCategoryMap, undefined); assert.equal(config.lanAllowedNetworks, undefined);
+      assert.equal(config.activityTracking, undefined);
+      assert.equal((await request(reader, '/api/recording/start', { method: 'POST', body: '{}' })).statusCode, 403);
+      assert.equal((await request(port, '/api/recording/start', { method: 'POST', noAuth: true, body: '{}' })).statusCode, 403);
       const html = await request(reader, '/'); assert.ok(!html.body.includes('href="/api/backup/db"'));
       assert.equal((await request(port, '/api/settings', { method: 'POST', noAuth: true, body: '{}' })).statusCode, 403);
       assert.equal((await request(port, '/api/backup/db', { noAuth: true })).statusCode, 403);

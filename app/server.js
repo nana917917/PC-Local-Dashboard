@@ -16,7 +16,7 @@ const { createLogger } = require('./lib/logs');
 const { createCache } = require('./lib/cache');
 const { createDatabase, hasTable, wattsExpression, aggregatedExpression, periodSecondsExpression } = require('./lib/db');
 const {
-  applicationBreakdown, classifyState, compareTotals, componentBreakdown,
+  applicationBreakdown, applicationUsage, classifyState, compareTotals, componentBreakdown,
   adjustedWattsExpression, currentReading, dailyHeatmap, gapsInRange, hourlyProfile, idleRuns, intervalPowerPercentiles, periodTotals, powerEvents,
 } = require('./lib/aggregate');
 const { recentSessions } = require('./lib/sessions');
@@ -26,6 +26,8 @@ const { readAnalysis, readWindowsEvents } = require('./lib/analysis');
 const { profileAt, rateAt } = require('./lib/power-profiles');
 const { oneSecondStatistics, idleReference } = require('./lib/power-statistics');
 const { createJournal } = require('./lib/journal');
+const { FLAGS, DAY, telemetryPath, openTelemetry, latest } = require('./lib/telemetry-store');
+const { usageReport, analysisObservations, driveHistory, recordingStatus, usageHistory: recordedUsageHistory } = require('./lib/telemetry-analysis');
 const { runLatencyCheck } = require('./lib/latency');
 const { buildCsv, buildJson, createDatabaseBackup, deleteRange, temporaryBackupPath } = require('./lib/export');
 const { DAY_MS, comparisonBounds, formatDateInput, granularityForSpan, localStartOfMonth, safeRange } = require('./lib/time');
@@ -48,12 +50,13 @@ const STORAGE_PORT = Number(process.env.PC_STORAGE_PORT || 17892);
 // Tailscale Serve は必ずこの読取専用口へ向ける。本体APIとは別のHTTPサーバーで、
 // loopback 経由でも権限を LAN として固定する。
 const READ_ONLY_PORT = Number(process.env.PC_POWER_READONLY_PORT || 17893);
-const APP_VERSION = '0.14.0-rc.2';
+const APP_VERSION = '0.14.0-rc.3';
 // 既定は「ブラウザーを閉じて約10分」。PC_POWER_IDLE_MSは動作確認用の上書き（通常は使わない）。
 const IDLE_EXIT_MS = Number(process.env.PC_POWER_IDLE_MS || 10 * 60 * 1000);
 
 const configStore = createConfigStore(CONFIG_PATH);
 const journal = createJournal(path.join(path.dirname(CONFIG_PATH), 'insights.db'));
+const telemetryFile = telemetryPath(CONFIG_PATH);
 const logger = createLogger({ dir: LOG_DIR, paths: [APP_DIR, DB_PATH, CONFIG_PATH] });
 const database = createDatabase({ path: DB_PATH });
 // 重い集計は短期キャッシュして、数秒ごとの更新でも軽く保つ
@@ -70,6 +73,23 @@ const startedAt = Date.now();
 let lastActivity = Date.now();
 let browserOpened = false;
 const adminToken = randomBytes(32).toString('hex');
+
+function withTelemetry(read) {
+  const db = openTelemetry(telemetryFile);
+  try { return read(db); } finally { db?.close(); }
+}
+
+let recorderAttemptAt = 0;
+function ensureRecorder(config) {
+  if (process.platform !== 'win32' || !FLAGS.some((flag) => config[flag]) || Date.now() - recorderAttemptAt < 1000) return;
+  recorderAttemptAt = Date.now();
+  const child = spawn(process.execPath, [path.join(APP_DIR, 'telemetry.js')], {
+    cwd: APP_DIR, env: { ...process.env, PC_POWER_CONFIG: path.resolve(CONFIG_PATH) },
+    detached: true, windowsHide: true, stdio: 'ignore',
+  });
+  child.on('error', () => logger.warn('追加記録を起動できませんでした。'));
+  child.unref();
+}
 
 // ---------------------------------------------------------------- utilities
 
@@ -747,17 +767,30 @@ let briefCpu = { at: 0, value: null };
 let briefGpu = { at: 0, value: { available: false, status: 'pending' } };
 const systemHistoryCache = createCache({ ttlMs: 30000, maxEntries: 2 });
 
-function systemBrief() {
+function recentCollectorGpu(config) {
+  if (!config.sensorTracking) return null;
+  try {
+    const value = withTelemetry((db) => latest(db, 'sensors'));
+    if (!value || Date.now() - value.stamp > 15000 || value.stamp > Date.now()) return null;
+    const p = value.payload;
+    if (p.gpuUsage == null && p.gpuClock == null && p.gpuWatts == null) return null;
+    return { available: true, status: 'ok', name: p.gpuName, usagePercent: p.gpuUsage, temperatureC: p.gpuTemp,
+      clockMhz: p.gpuClock, fanPercent: p.gpuFanPercent, powerWatts: p.gpuWatts,
+      memoryUsedMb: p.gpuMemoryUsed, memoryTotalMb: p.gpuMemoryTotal, source: 'nvidia-smi' };
+  } catch { return null; }
+}
+
+function systemBrief(config) {
   if (Date.now() - briefGpu.at >= 15000) {
     briefGpu.at = Date.now();
-    gpuStatus().then((value) => { briefGpu.value = value; }).catch(() => { briefGpu.value = { available: false, status: 'unavailable' }; });
+    Promise.resolve(recentCollectorGpu(config) ?? gpuStatus()).then((value) => { briefGpu.value = value; }).catch(() => { briefGpu.value = { available: false, status: 'unavailable' }; });
   }
   if (Date.now() - briefCpu.at >= 2000) briefCpu = { at: Date.now(), value: cpuUsagePercent() };
   const total = os.totalmem();
   return { generatedAt: Date.now(), cpu: { usagePercent: briefCpu.value }, ram: { totalBytes: total, usedBytes: total - os.freemem() }, gpu: briefGpu.value, uptimeSeconds: os.uptime() };
 }
 
-async function systemPayloadCached(range) {
+async function systemPayloadCached(range, config) {
   // 同時接続の初回要求も同じPromiseを共有する。取得完了前のキャッシュ欠落による重複を防ぐ。
   const project = (payload) => {
     if (range !== 'today') return payload;
@@ -769,7 +802,7 @@ async function systemPayloadCached(range) {
     return project({ ...systemCache.payload, cached: true, cacheAgeMs: Date.now() - systemCache.at });
   }
   systemPending = (async () => {
-    const payload = await withDb((db) => systemPayload({ db, range: '15m', collectorPath: WATTSEAL_PATH }));
+    const payload = await withDb((db) => systemPayload({ db, range: '15m', collectorPath: WATTSEAL_PATH, gpuOverride: recentCollectorGpu(config) }));
     systemCache = { at: Date.now(), range, payload };
     return { ...payload, cached: false, cacheAgeMs: 0 };
   })();
@@ -1157,7 +1190,8 @@ async function handleDashboardRequest(req, res, forcedKind = null) {
       const span = end - start;
       const stepMs = span <= 30 * 60000 ? 15000 : span <= DAY_MS ? 300000 : 900000;
       const key = `analysis:${start}:${end}:${configSignature(config)}`;
-      const result = heavyCache.get(key, () => withDb((db) => readAnalysis(db, start, end, stepMs, config)));
+      const result = heavyCache.get(key, () => database.exists()
+        ? withDb((db) => readAnalysis(db, start, end, stepMs, config)) : { start, end, stepMs, points: [] });
       jsonResponse(res, 200, result.value);
       return;
     }
@@ -1220,12 +1254,13 @@ async function handleDashboardRequest(req, res, forcedKind = null) {
       return;
     }
     if (req.method === 'GET' && url.pathname === '/api/storage-history') {
-      jsonResponse(res, 200, { rows: journal.driveHistory() });
+      jsonResponse(res, 200, { rows: withTelemetry((db) => driveHistory(db, journal.driveHistory())) });
       return;
     }
     if (req.method === 'POST' && url.pathname === '/api/storage-history') {
       const snapshot = await driveStatus();
-      jsonResponse(res, 200, { saved: journal.recordDriveUsage(snapshot.drives, snapshot.updatedAt), rows: journal.driveHistory() });
+      const saved = journal.recordDriveUsage(snapshot.drives, snapshot.updatedAt);
+      jsonResponse(res, 200, { saved, rows: withTelemetry((db) => driveHistory(db, journal.driveHistory())) });
       return;
     }
     if (req.method === 'POST' && url.pathname === '/api/drive-reliability') {
@@ -1238,9 +1273,48 @@ async function handleDashboardRequest(req, res, forcedKind = null) {
       return;
     }
     if (req.method === 'GET' && url.pathname === '/api/system') {
-      if (url.searchParams.get('brief') === '1') { jsonResponse(res, 200, systemBrief()); return; }
-      const payload = await systemPayloadCached(url.searchParams.get('range') || '15m');
+      if (url.searchParams.get('brief') === '1') { jsonResponse(res, 200, systemBrief(config)); return; }
+      const payload = await systemPayloadCached(url.searchParams.get('range') || '15m', config);
       jsonResponse(res, 200, payload);
+      return;
+    }
+    if (req.method === 'GET' && url.pathname === '/api/recording-status') {
+      jsonResponse(res, 200, { recent: withTelemetry(recordingStatus) });
+      return;
+    }
+    if (req.method === 'POST' && url.pathname === '/api/recording/start') {
+      ensureRecorder(config);
+      jsonResponse(res, 200, { enabled: FLAGS.some((flag) => config[flag]) });
+      return;
+    }
+    if (req.method === 'GET' && url.pathname === '/api/observations') {
+      const { start, end } = analysisBounds(url.searchParams);
+      const key = `observations:${start}:${end}`;
+      jsonResponse(res, 200, heavyCache.get(key, () => withTelemetry((db) => analysisObservations(db, start, end))).value);
+      return;
+    }
+    if (req.method === 'GET' && url.pathname === '/api/recorded-usage') {
+      const days = Math.trunc(numberParam(url.searchParams.get('days'), 1, 1, 7));
+      const end = Date.now();
+      const date = new Date(end);
+      date.setHours(0, 0, 0, 0);
+      date.setDate(date.getDate() - days + 1);
+      const start = date.getTime();
+      const key = `recorded-usage:${start}:${Math.floor(end / 60000)}:${configSignature(config)}`;
+      const result = heavyCache.get(key, () => withTelemetry((db) => {
+        const gather = (power) => usageReport(power, db, start, end, config);
+        const result = database.exists() ? withDb(gather) : gather(null);
+        return { ...result, history: recordedUsageHistory(db, days === 1 ? result : null, end) };
+      }));
+      jsonResponse(res, 200, result.value);
+      return;
+    }
+    if (req.method === 'GET' && url.pathname === '/api/background-apps') {
+      const bounds = analysisBounds(url.searchParams);
+      if (bounds.end - bounds.start > DAY) throw httpError('バックグラウンド処理の確認は24時間以内を選んでください。');
+      const key = `background-apps:${bounds.start}:${bounds.end}:${configSignature(config)}`;
+      const result = heavyCache.get(key, () => withDb((db) => applicationUsage(db, bounds, config, { maxRows: 30000 })));
+      jsonResponse(res, 200, { apps: result.value.apps.slice(0, 12), limited: result.value.window.sampled });
       return;
     }
     if (req.method === 'GET' && url.pathname === '/api/data-status') {
@@ -1329,6 +1403,7 @@ async function handleDashboardRequest(req, res, forcedKind = null) {
     if (req.method === 'POST' && url.pathname === '/api/settings') {
       const current = configStore.load();
       const next = configStore.save(parseJson(await readBody(req)));
+      if (!FLAGS.some((flag) => current[flag])) ensureRecorder(next);
       const restartRequired = current.lanAccess !== next.lanAccess;
       if (configSignature(current) !== configSignature(next)) { heavyCache.clear(); reportCache.clear(); }
       logger.info('設定を保存しました。');
@@ -1420,6 +1495,7 @@ server.listen(PORT, HOST, () => {
     logger.info('スマホ閲覧中のサーバー維持: 有効（設定で有効にしたため常駐します）');
   }
   openBrowser();
+  ensureRecorder(initialConfig);
 });
 
 if (readOnlyServer) {

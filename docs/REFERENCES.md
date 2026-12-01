@@ -1,5 +1,11 @@
 # 参考にした情報源と、採用しなかった点
 
+## v0.14.0-rc.3
+
+- セッション単位の入力時刻とロック状態を使用し、前面の実行ファイル名を短い区間にまとめる。WattSealの動作履歴、操作状態、電力による低負荷を別の指標として表示する。 [Windows GetLastInputInfo](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getlastinputinfo) ・ [WTSのセッション情報](https://learn.microsoft.com/en-us/windows/win32/api/wtsapi32/ne-wtsapi32-wts_info_class)
+- 時系列の状態を帯で表示し、従来の電力・CPU・GPUグラフと同じ時刻へ移動できるようにした。 [Grafana State timeline](https://grafana.com/docs/grafana/latest/visualizations/panels-visualizations/visualizations/state-timeline/)
+- WindowsのWi-Fi情報にはOSの権限制約がある。Windowsが返す接続品質だけを採用し、取得不能な場所では欠損とする。 [Windows WLAN APIの権限制約](https://learn.microsoft.com/en-us/windows/win32/api/wlanapi/nf-wlanapi-wlanqueryinterface)
+
 ## v0.14.0-rc.2
 
 - Windowsの画面幅に応じたナビゲーションと、Grafanaの分析画面内の期間指定を参考に、デスクトップは左ナビ、スマホは下ナビとした。分析の期間とカーソルは分析画面の中に配置した。 [Windows NavigationView](https://learn.microsoft.com/en-us/windows/apps/develop/ui/controls/navigationview) ・ [Grafanaの期間指定](https://grafana.com/docs/grafana/latest/visualizations/dashboards/use-dashboards/)

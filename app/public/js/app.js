@@ -121,7 +121,10 @@ const historyView = createHistoryView(state, (start, end) => {
   analysisView.inspect(start, end);
   selectView('analysis');
 });
-const sessionsView = createSessionsView(state);
+const sessionsView = createSessionsView(state, (start, end) => {
+  analysisView.inspect(start, Math.min(end, start + 3600000));
+  selectView('analysis');
+});
 const systemView = createSystemView(state);
 const storageView = createStorageView(state);
 const settingsView = createSettingsView(state, helpers);
@@ -323,6 +326,7 @@ for (const button of document.querySelectorAll('[data-settings-view]')) {
     for (const section of document.querySelectorAll('.settings-view')) {
       section.classList.toggle('active', section.id === `${button.dataset.settingsView}Settings`);
     }
+    if (button.dataset.settingsView === 'recording') settingsView.loadRecordingStatus();
   });
 }
 for (const button of document.querySelectorAll('[data-log-kind]')) {

@@ -5,6 +5,8 @@ _scratch/
 app/WattSeal.exe
 app/power_monitoring.db*
 app/insights.db*
+app/telemetry.db*
+app/telemetry.pid
 app/dashboard.pid
 app/node-path.txt
 app/logs/
