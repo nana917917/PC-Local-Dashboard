@@ -10,6 +10,55 @@ const byId = (id) => document.getElementById(id);
 const TABLE_LIMIT = 200;
 
 export function createHistoryView(state) {
+  byId('historyCopy').addEventListener('click', async () => {
+    const note = byId('historySelection');
+    if (!state.historyModel) { note.textContent = 'コピーできるグラフがありません。'; return; }
+    if (!navigator.clipboard?.write || typeof ClipboardItem === 'undefined') {
+      note.textContent = 'この接続では画像のクリップボード操作が使えません。';
+      return;
+    }
+    const png = new Promise((resolve, reject) => byId('historyChart').toBlob((blob) => {
+      if (blob) resolve(blob);
+      else reject(new Error('PNGの生成に失敗しました。'));
+    }));
+    try {
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': png })]);
+      note.textContent = 'グラフをコピーしました。';
+    } catch {
+      note.textContent = 'クリップボードにコピーできませんでした。';
+    }
+  });
+  const savings = byId('savingsForm');
+  savings.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const input = new FormData(savings);
+    const monthlyKwh = Number(input.get('watts')) * Number(input.get('hours')) * Number(input.get('days')) / 1000;
+    const rate = state.history?.config?.electricityRate ?? state.config?.electricityRate;
+    byId('savingsResult').textContent = rate == null ? '電力単価を取得できませんでした。'
+      : `月あたり ${energy(monthlyKwh)}・約${money(monthlyKwh * rate)}円。12か月続けた場合は約${money(monthlyKwh * rate * 12)}円。`;
+  });
+  const experiment = byId('experimentForm');
+  let comparisonRequest = 0;
+  experiment.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const current = ++comparisonRequest;
+    const host = byId('experimentResult');
+    host.textContent = '集計しています…';
+    try {
+      const data = await getJson('/api/energy-comparison', Object.fromEntries(new FormData(experiment)));
+      if (current !== comparisonRequest) return;
+      const period = ({ activeSeconds, averageWatts, kwh, cost, coveragePercent, resolution }) => `<td>${activeSeconds ? duration(activeSeconds) : '—'}</td>
+        <td>${percent(coveragePercent)}${resolution !== 'second' ? '（時間平均を含む）' : ''}</td>
+        <td>${activeSeconds ? `${watts(averageWatts)} W` : '—'}</td><td>${activeSeconds ? energy(kwh) : '—'}</td><td>${activeSeconds ? `約${money(cost)}円` : '—'}</td>`;
+      const difference = data.comparable && data.sameLength
+        ? `B − A　平均電力 ${signed(data.after.averageWatts - data.before.averageWatts, 1, ' W')}、料金 ${signed(data.after.cost - data.before.cost, 1, '円')}`
+        : [data.reason, data.sameLength ? null : '期間の長さが異なるため、それぞれの合計を表示しています。'].filter(Boolean).join(' ');
+      host.innerHTML = `<div class="table-wrap"><table><thead><tr><th>期間</th><th>記録時間</th><th>記録率</th><th>平均電力</th><th>電力量</th><th>推定料金</th></tr></thead>
+        <tbody><tr><th scope="row">A</th>${period(data.before)}</tr><tr><th scope="row">B</th>${period(data.after)}</tr></tbody></table></div><p>${escapeHtml(difference)}</p>`;
+    } catch (error) {
+      if (current === comparisonRequest) host.textContent = error.name === 'AbortError' ? '比較ボタンで再開できます。' : error.message;
+    }
+  });
   for (const [id, factor] of [['historyZoomIn', .5], ['historyZoomOut', 2], ['historyZoomReset', 0]]) {
     byId(id).addEventListener('click', () => {
       if (!state.history) return;
@@ -66,6 +115,13 @@ export function createHistoryView(state) {
     if (breakdown) renderBreakdown(breakdown);
   }
 
+  function showError(error) {
+    if (state.history || error.name === 'AbortError') return;
+    byId('historyRows').innerHTML = '<tr><td colspan="8">電力履歴を取得できませんでした。</td></tr>';
+    byId('historyChartEmpty').textContent = '電力履歴を取得できませんでした。';
+    byId('comparisonBody').textContent = '比較に必要な記録を取得できませんでした。';
+  }
+
   function renderBreakdown(data) {
     const components = data.components || [];
     byId('componentList').innerHTML = components.length ? components.map((item) => `
@@ -113,10 +169,13 @@ export function createHistoryView(state) {
     byId('historyChartNote').textContent = data.estimatedNotice || '';
     byId('kpiCost').textContent = `約${money(totals.cost)}円`;
     byId('kpiKwh').textContent = energy(totals.kwh, unit);
-    byId('kpiWatts').textContent = `${watts(totals.averageWatts)} W`;
+    byId('kpiWatts').textContent = totals.activeSeconds ? `${watts(totals.averageWatts)} W` : '—';
     byId('kpiWattsDetail').textContent = totals.maxWattsPartial
       ? `最大 ${watts(totals.maxWatts)} W・最小 ${watts(totals.minWatts)} W（1秒記録のある区間のみ。1時間平均しかない区間は最大・最小を出しません）`
       : `最大 ${watts(totals.maxWatts)} W・最小 ${watts(totals.minWatts)} W`;
+    if (data.powerPercentiles?.p95Watts != null) {
+      byId('kpiWattsDetail').textContent += `。区間平均の中央値 ${watts(data.powerPercentiles.medianWatts)} W・P95 ${watts(data.powerPercentiles.p95Watts)} W`;
+    }
     byId('kpiActive').textContent = duration(totals.activeSeconds);
     byId('kpiActiveDetail').textContent = totals.activeSecondsEstimated ? '1時間平均を含む概算' : '記録があった時間の合計';
     byId('kpiSamples').textContent = integer(quality.samples);
@@ -318,5 +377,5 @@ export function createHistoryView(state) {
     byId('heatmapSummary').textContent = heatmap.cells?.length ? `記録のある組み合わせ ${integer(heatmap.cells.length)}件` : 'データ不足';
   }
 
-  return { load, render };
+  return { load, render, showError };
 }

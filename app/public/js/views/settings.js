@@ -122,6 +122,7 @@ export function createSettingsView(state, helpers) {
     payload.lanKeepAlive = byId('lanKeepAlive').checked;
     payload.lanAllowedNetworks = byId('lanAllowedNetworks').value;
     const result = await postJson('/api/settings', payload);
+    state.config = result;
     byId('settingsDialog').close();
     helpers.setStatus('設定を保存しました。再計算しています…', 'ok');
     await helpers.refreshAll();
@@ -129,12 +130,14 @@ export function createSettingsView(state, helpers) {
       helpers.setStatus('接続設定を反映するため再起動しています…', 'stale');
       await postJson('/api/restart', {}).catch(() => {});
       setTimeout(() => window.location.reload(), 1800);
+    } else {
+      helpers.setStatus('設定を保存しました。', 'ok');
     }
   }
 
   async function resetSettings(formOnly = false) {
     if (!confirm('計算と表示の設定を初期値へ戻しますか？（記録データは消えません）')) return;
-    await postJson('/api/reset-settings', {});
+    state.config = await postJson('/api/reset-settings', {});
     byId('settingsDialog').close();
     helpers.setStatus('設定を初期値へ戻しました。', 'ok');
     await helpers.refreshAll();

@@ -1,5 +1,20 @@
 # 参考にした情報源と、採用しなかった点
 
+## v0.14.0-rc.1 の調査と今後の開発
+
+| 目的 | 調査結果と実装方針 |
+| --- | --- |
+| 電力と料金 | Home Assistantの期間別積算を参考に、今回の2期間比較は現在の単価・補正を共通で使う。単価履歴・時間帯別単価を追加するときは、過去の推定料金と現行料金で再計算した比較値を区別し、日付・時刻で単価を適用する。壁計測は時刻とWhを取り込む任意校正の候補。 [Home Assistant](https://www.home-assistant.io/docs/energy/) ・ [利用者の料金ダッシュボード例](https://www.reddit.com/r/OctopusEnergy/comments/1kc7jou/electricity_consumption_dashboard/) |
+| 分析と比較 | Grafanaの共通カーソルとイベント注釈を参考にした。次の段階では、変更内容を手動で記録して2期間比較から呼び出せるようにし、温度・遅延・メモリの基準値も比較できる保存方法を検証する。 [Grafanaの注釈](https://grafana.com/docs/grafana/latest/visualizations/panels-visualizations/visualizations/annotations/) |
+| PCセンサー | Windows標準カウンターはセットアップを増やさず利用できる。NVIDIAのファン%は指令値。LibreHardwareMonitorはセンサー種類が多い一方、GPUの省電力状態に干渉した事例やドライバー再起動時の問題報告がある。CPU温度・実回転数の候補として、利用者が既に導入しているプロバイダーからの任意読み取りを検討する。同梱する場合はMPL 2.0の条件を確認する。HWiNFOは構成・温度の照合に使える。 [Microsoftのカウンター資料](https://learn.microsoft.com/fil-ph/windows/win32/perfctrs/using-the-perflib-functions-to-consume-counter-data) ・ [NVIDIA](https://docs.nvidia.com/deploy/nvidia-smi/) ・ [LHMの負荷報告](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/issues/1653) ・ [ドライバー再起動の報告](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/issues/2249) ・ [HWiNFO](https://www.hwinfo.com/) |
+| アプリとゲーム | ActivityWatchの入力による離席判定では、コントローラー操作中が離席になるという報告がある。今回はプロセス確認時間を明示した。前面アプリと無操作時間は任意設定とし、入力・タイトルなしで取り得る範囲から検証する。FPSとフレームタイムはPresentMon/CapFrameXの手動キャプチャが候補。MSI AfterburnerはGPUオーバーレイ・調整の参考。 [ActivityWatchの報告](https://github.com/ActivityWatch/activitywatch/issues/1215) ・ [PresentMon](https://github.com/GameTechDev/PresentMon) ・ [CapFrameX](https://github.com/CXWorld/CapFrameX) ・ [MSI Afterburner](https://www.msi.com/Landing/afterburner/graphics-cards) |
+| 通信 | PingPlotterの短い区間を掘り下げる操作とGlassWireの履歴を参考にした。今回のPingはボタンで実行する。次の段階はWi-Fi指標と接続イベントの取得可否を確認し、必要な場合だけ短期診断を記録する。 [PingPlotterマニュアル](https://mail.pingplotter.com/files/pdf/pingplotter_v5manual.pdf) ・ [GlassWire](https://www.glasswire.com/) |
+| ストレージ | WizTreeのMFTベースの高速検索、TreeSizeの一覧とツリー表示、CrystalDiskInfoの健康・温度表示を参考にした。まず現在の空き容量とスキャン時点の状態を分離。空き容量の履歴・SMARTの取得は、物理ディスクとマウントの対応を確認してから追加する。ファイル内容に触れないことをクラウドのオンライン専用ファイルでも検証する。 [WizTree](https://diskanalyzer.com/) ・ [TreeSize](https://www.jam-software.com/treesize) ・ [CrystalDiskInfo](https://crystalmark.info/en/software/crystaldiskinfo/) |
+
+次の実装順は、単価・校正の履歴、変更実験の保存とイベント注釈、任意の前面アプリ・離席、温度・通信・ストレージの長期記録。持続的な保存項目には取得間隔と保持期間を決め、候補ごとにCPU・ディスク負荷を測る。
+
+## v0.12 の調査
+
 この文書は、PC Local Dashboard v0.12 の設計で参考にした外部情報源をまとめたものです。
 
 - 参照日: 2026-09-12（同日に各URLへ接続できることを確認。HTTP 200）

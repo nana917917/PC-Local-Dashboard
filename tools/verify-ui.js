@@ -8,6 +8,7 @@ const assert = require('node:assert/strict');
 const { spawn, execFileSync } = require('node:child_process');
 const { DatabaseSync } = require('node:sqlite');
 const { createFixture, insertSample } = require('../tests/fixtures');
+const { formatDateInput } = require('../app/lib/time');
 const { chromium } = require('playwright');
 const root = path.resolve(__dirname, '..');
 const dir = path.join(root, '_scratch', `verification-${Date.now()}`);
@@ -71,10 +72,31 @@ async function main() {
   await page.locator('#historyZoomIn').click();
   await page.locator('#historyChart').tap({ position: { x: 200, y: 110 } }).catch(() => page.locator('#historyChart').click({ position: { x: 200, y: 110 } }));
   await page.screenshot({ path: path.join(dir, 'desktop-history.png'), fullPage: true });
+  const day = formatDateInput(Date.now() - 86400000);
+  const experiment = page.locator('#experimentForm');
+  await experiment.locator('..').locator('summary').click();
+  for (const field of ['beforeFrom', 'beforeTo', 'afterFrom', 'afterTo']) await experiment.locator(`[name="${field}"]`).fill(day);
+  await experiment.getByRole('button').click();
+  await page.locator('#experimentResult tbody tr').last().waitFor();
+  await page.locator('#savingsForm').locator('..').locator('summary').click();
+  await page.locator('#savingsForm button').click();
+  assert.match(await page.locator('#savingsResult').textContent(), /12か月/);
   await page.getByRole('button', { name: '使用状況', exact: true }).click();
   await page.waitForFunction(() => document.getElementById('activitySummary').textContent.includes('今日'));
   await page.screenshot({ path: path.join(dir, 'desktop-activity.png'), fullPage: true });
-  report.checks.push('desktop home, history zoom/tap, activity');
+  report.checks.push('desktop home, history zoom/tap, two custom periods, savings simulation, activity');
+  await page.locator('[data-view="system"]').click();
+  await page.locator('#analysisPanel summary').click();
+  await page.locator('#analysisValues').waitFor();
+  const powerChart = page.locator('#analysisCharts canvas').first();
+  await powerChart.click({ position: { x: 180, y: 50 } });
+  assert.ok(await page.locator('#analysisCharts .chart-crosshair:not(.hidden)').count() >= 2);
+  await page.locator('#analysisLoadEvents').click();
+  await page.locator('#analysisEvents h3').waitFor();
+  assert.doesNotMatch(await page.locator('#analysisEvents').textContent(), /取得できませんでした/);
+  await noOverflow(page, 'desktop analysis');
+  await page.screenshot({ path: path.join(dir, 'desktop-analysis.png'), fullPage: true });
+  report.checks.push('shared chart cursor and on-demand Windows events');
   const mobile = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true });
   const phone = await mobile.newPage(); phone.on('pageerror', (error) => report.errors.push(error.message));
   await phone.goto(`http://127.0.0.1:${reader}/`);
@@ -89,6 +111,12 @@ async function main() {
   assert.equal(await phone.locator('#liveChart').evaluate((canvas) => canvas.height), 720);
   for (const view of ['history', 'sessions', 'system', 'storage']) {
     await phone.locator(`[data-view="${view}"]`).click(); await phone.waitForTimeout(view === 'system' ? 3000 : 1000);
+    if (view === 'system') {
+      await phone.locator('#analysisPanel summary').tap();
+      await phone.locator('#analysisValues').waitFor();
+      assert.equal(await phone.locator('#analysisLoadEvents').isVisible(), false);
+      assert.equal(await phone.locator('#diagnoseNetwork').isVisible(), false);
+    }
     await noOverflow(phone, `phone ${view}`);
     await phone.screenshot({ path: path.join(dir, `mobile-${view}.png`), fullPage: true });
   }

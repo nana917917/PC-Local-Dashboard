@@ -127,7 +127,8 @@ async function statFileBatch(directory, entries, node, totals, largeFiles) {
     const batch = entries.slice(start, start + FILE_STAT_BATCH);
     const settled = await Promise.allSettled(batch.map(async (entry) => {
       const fullPath = path.join(directory, entry.name);
-      const stat = await fsp.stat(fullPath);
+      // サイズと日時のメタデータだけを読み、リンク先やファイル内容を開かない。
+      const stat = await fsp.lstat(fullPath);
       return { entry, fullPath, stat };
     }));
     for (const outcome of settled) {
@@ -136,7 +137,7 @@ async function statFileBatch(directory, entries, node, totals, largeFiles) {
         continue;
       }
       const { entry, fullPath, stat } = outcome.value;
-      if (!stat.isFile()) continue;
+      if (!stat.isFile()) { totals.skipped += 1; continue; }
       const size = Number(stat.size || 0);
       const extension = path.extname(entry.name).toLowerCase() || '拡張子なし';
       const category = categoryFor(fullPath, extension);
@@ -237,7 +238,7 @@ async function driveSpace(rootPath) {
 
 async function scanPath(rootPath) {
   const resolvedRoot = path.resolve(rootPath);
-  const stat = await fsp.stat(resolvedRoot);
+  const stat = await fsp.lstat(resolvedRoot);
   if (!stat.isDirectory()) throw new Error('フォルダではありません。');
 
   const root = {

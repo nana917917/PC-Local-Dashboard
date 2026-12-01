@@ -185,8 +185,9 @@ export function createHomeView(state, helpers) {
   }
 
   function renderActivity(data) {
-    byId('homeIdle').textContent = duration(data.today?.idleSeconds || 0);
-    byId('homeIdleCost').textContent = `約${money(data.today?.idleCost || 0)}円・${energy(data.today?.idleKwh || 0)}`;
+    byId('homeIdle').textContent = data.today?.seconds ? duration(data.today.idleSeconds) : '記録なし';
+    byId('homeIdleCost').textContent = data.today?.seconds
+      ? `${watts(data.idleThresholdWatts)} W以下 · 約${money(data.today.idleCost)}円` : '1秒記録が集計対象です';
   }
 
   return {

@@ -5,12 +5,13 @@ const pick = (value, keys) => Object.fromEntries(keys.filter((key) => value?.[ke
 const CONFIG_KEYS = ['electricityRate', 'sensorFactor', 'wallCalibration', 'baseWatts', 'monitorWatts', 'monthlyBudget', 'displayUnit', 'updateIntervalSeconds', 'thresholdWatts', 'mobileShowApps'];
 const ROOT_KEYS = {
   '/api/summary': ['generatedAt', 'version', 'range', 'label', 'bounds', 'granularity', 'bucketSeconds', 'current', 'totals', 'quality', 'warnings', 'comparison', 'yearAgoComparison', 'history', 'buckets', 'gaps', 'insights', 'quickStats', 'state', 'peak', 'estimatedNotice'],
-  '/api/history': ['generatedAt', 'version', 'range', 'label', 'bounds', 'granularity', 'bucketSeconds', 'truncated', 'totals', 'quality', 'warnings', 'comparison', 'yearAgoComparison', 'previous', 'yearAgo', 'buckets', 'gaps', 'events', 'idle', 'hourlyProfile', 'heatmap', 'estimatedNotice'],
+  '/api/history': ['generatedAt', 'version', 'range', 'label', 'bounds', 'granularity', 'bucketSeconds', 'truncated', 'totals', 'powerPercentiles', 'quality', 'warnings', 'comparison', 'yearAgoComparison', 'previous', 'yearAgo', 'buckets', 'gaps', 'events', 'idle', 'hourlyProfile', 'heatmap', 'estimatedNotice'],
   '/api/realtime': ['generatedAt', 'minutes', 'points', 'peak', 'averageWatts', 'maxWatts', 'minWatts', 'current', 'estimatedNotice'],
   '/api/sessions': ['generatedAt', 'days', 'sessions', 'note', 'resolutionNote', 'categoryDefinitions', 'estimatedNotice'],
-  '/api/activity': ['generatedAt', 'days', 'summary', 'today', 'month', 'idleRuns', 'timeline', 'applications', 'games', 'note', 'truncated', 'privacyHidden'],
+  '/api/activity': ['generatedAt', 'days', 'idleThresholdWatts', 'summary', 'today', 'month', 'idleRuns', 'timeline', 'applications', 'games', 'note', 'truncated', 'privacyHidden'],
+  '/api/energy-comparison': ['before', 'after', 'comparable', 'reason', 'sameLength'],
   '/api/breakdown': ['generatedAt', 'range', 'label', 'bounds', 'components', 'componentNote', 'categories', 'categoryDefinitions', 'applications', 'applicationNote', 'estimatedNotice'],
-  '/api/storage-status': ['running', 'lastScanAt', 'lastScanBytes', 'scanState', 'scanning', 'scannedFiles', 'scannedFolders', 'scannedBytes', 'elapsedSeconds', 'skipped', 'deltaBytes', 'categories', 'drives'],
+  '/api/storage-status': ['running', 'lastScanAt', 'lastScanBytes', 'scanState', 'scanning', 'scannedFiles', 'scannedFolders', 'scannedBytes', 'elapsedSeconds', 'skipped', 'deltaBytes', 'categories', 'drives', 'currentDriveStatus'],
   '/api/data-status': ['version', 'databaseBytes', 'startedAt', 'latestAt', 'samples', 'recordedDays', 'storageCacheBytes', 'storageCacheUpdatedAt'],
 };
 
@@ -41,14 +42,22 @@ function publicData(route, payload, config = {}) {
       ram: pick(payload.ram, ['totalBytes', 'usedBytes', 'usagePercent']),
       uptimeSeconds: payload.uptimeSeconds,
       wattseal: pick(payload.wattseal, ['running', 'latestSample', 'ageSeconds', 'status']),
-      items: (payload.items || []).map((item) => pick(item, ['key', 'label', 'value', 'unit', 'status', 'updatedAt', 'historyKey'])),
-      drives: (payload.drives || []).map((drive, index) => ({ path: `ディスク${index + 1}`, total: drive.total, free: drive.free, health: drive.health })),
+      items: (payload.items || []).map((item) => pick(item, ['key', 'label', 'group', 'value', 'unit', 'status', 'updatedAt', 'historyKey'])),
+      drives: (payload.drives || []).map((drive) => pick(drive, ['total', 'free', 'kind', 'health'])),
       driveStatus: pick(payload.driveStatus, ['status', 'health']),
       usageHistory: payload.usageHistory,
       usageAvailability: payload.usageAvailability,
     };
+  } else if (route === '/api/analysis') {
+    safe = {
+      ...pick(payload, ['start', 'end', 'stepMs']),
+      points: (payload.points || []).map((point) => pick(point, ['timestamp', 'watts', 'peakWatts', 'cpu', 'gpu', 'ram', 'receive', 'send', 'read', 'write'])),
+    };
   } else {
     safe = pick(payload, ROOT_KEYS[route] || []);
+    if (route === '/api/storage-status') {
+      safe.currentDrives = (payload.currentDrives || []).map((drive) => pick(drive, ['total', 'free', 'kind']));
+    }
     if (payload.config) safe.config = pick(payload.config, CONFIG_KEYS);
   }
   safe = clean(safe, Boolean(config.mobileShowApps));

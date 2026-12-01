@@ -62,7 +62,7 @@ function wattsExpression(db, tableName, alias = 'd') {
   const column = powerColumn(db, tableName);
   if (column) return `${alias}.${column}`;
   const energy = energyColumn(db, tableName);
-  if (energy) return `${alias}.${energy} / ${UJ_PER_WATT_SECOND} / MAX(1, ${periodSecondsExpression(db, 't')})`;
+  if (energy) return `CAST(${alias}.${energy} AS REAL) / ${UJ_PER_WATT_SECOND} / MAX(1, ${periodSecondsExpression(db, 't')})`;
   return null;
 }
 

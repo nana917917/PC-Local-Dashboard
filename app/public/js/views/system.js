@@ -1,34 +1,59 @@
 // PC状態画面: 取得できている値と、取得できない理由を必ずセットで表示する。
 
-import { getJson } from '../api.js';
+import { getJson, postJson } from '../api.js';
 import { drawLineChart } from '../chart.js';
-import { bytes, dateTime, duration, escapeHtml, integer, percent, statusClass, statusLabel, watts } from '../format.js';
+import { bytes, dateTime, duration, escapeHtml, integer, statusLabel, watts } from '../format.js';
+import { renderDriveList } from './storage.js';
 
 const byId = (id) => document.getElementById(id);
 
 export function createSystemView(state) {
+  const diagnose = byId('diagnoseNetwork');
+  diagnose.addEventListener('click', async () => {
+    const host = byId('networkDiagnosticResult');
+    diagnose.disabled = true;
+    host.textContent = '測定中…';
+    try {
+      const data = await postJson('/api/network-diagnostic', {});
+      if (!data.available) throw new Error('通信品質を測定できませんでした。');
+      const value = (number) => Number.isFinite(number) ? number.toFixed(1) : '—';
+      const rows = [['ゲートウェイ', data.router], ['1.1.1.1', data.external]].map(([label, stats]) => `<tr><th scope="row">${label}</th>
+        <td>${stats.received} / ${stats.sent}</td><td>${value(stats.lossPercent)}</td><td>${value(stats.medianMs)}</td>
+        <td>${value(stats.p95Ms)}</td><td>${value(stats.jitterMs)}</td></tr>`).join('');
+      host.innerHTML = `<div class="table-wrap"><table><thead><tr><th>宛先</th><th>応答</th><th>損失 %</th><th>中央値 ms</th><th>P95 ms</th><th>ジッター ms</th></tr></thead>
+        <tbody>${rows}</tbody></table></div><p class="chart-note">ジッターは連続して応答したPingの遅延差の平均です。宛先がPingに応答しない場合もあります。</p>`;
+    } catch (error) {
+      host.textContent = error.message;
+    } finally {
+      diagnose.disabled = false;
+    }
+  });
+
   async function load() {
     if (!state.system) {
       byId('systemUpdated').textContent = '読み込み中…';
       byId('systemItems').innerHTML = '<p class="muted">PCの状態を取得しています…</p>';
     }
-    state.system = await getJson('/api/system', { range: state.systemRange });
-    if (state.view === 'system') render(state.system);
+    const range = state.systemRange;
+    const data = await getJson('/api/system', { range });
+    if (state.view === 'system' && state.systemRange === range) render(data);
   }
 
   function render(data) {
     state.system = data;
     byId('systemUpdated').textContent = `取得 ${dateTime(data.generatedAt, { timeOnly: true })}${data.cached ? '（キャッシュ）' : ''}`;
 
-    byId('systemItems').innerHTML = (data.items || []).map((item) => {
-      const value = formatItemValue(item);
-      return `<article class="sensor-card ${item.status}">`
-        + `<div class="sensor-label"><span>${escapeHtml(item.label)}</span><span class="chip ${statusClass(item.status)}">${statusLabel(item.status)}</span></div>`
-        + `<strong>${escapeHtml(value)}</strong>`
-        + `<small>${escapeHtml(item.source || '')}${item.updatedAt && item.status !== 'ok' ? `・${dateTime(item.updatedAt, { short: true })}` : ''}</small>`
-        + `${item.note ? `<small>${escapeHtml(item.note)}</small>` : ''}`
-        + '</article>';
-    }).join('');
+    const groups = new Map();
+    const names = { cpu: 'CPU', gpu: 'GPU', memory: 'メモリ', network: '通信', fan: '冷却', uptime: 'システム', collector: 'システム' };
+    for (const item of data.items || []) {
+      if (item.group === 'storage') continue;
+      const group = names[item.group] || 'システム';
+      if (!groups.has(group)) groups.set(group, []);
+      groups.get(group).push(item);
+    }
+    byId('systemItems').innerHTML = [...groups].map(([label, items]) => `<section><h3>${label}</h3><dl class="detail-list">`
+      + items.map((item) => `<div title="${escapeHtml([item.source, item.note].filter(Boolean).join('。'))}"><dt>${escapeHtml(item.label)}</dt><dd>${escapeHtml(formatItemValue(item))}</dd></div>`).join('')
+      + '</dl></section>').join('');
 
     const availability = data.usageAvailability || {};
     const available = ['cpu', 'gpu', 'ram'].filter((key) => availability[key]?.available);
@@ -51,24 +76,13 @@ export function createSystemView(state) {
     });
     byId('systemChartEmpty').classList.toggle('hidden', Boolean(model));
 
-    const drives = data.drives || [];
-    byId('driveList').innerHTML = drives.length ? drives.map((drive) => {
-      const used = Math.max(0, drive.total - drive.free);
-      const percentUsed = drive.total ? used / drive.total * 100 : 0;
-      return '<div class="bar-item">'
-        + `<span class="bar-label">${escapeHtml(drive.path)} ${escapeHtml(drive.label || 'ローカルディスク')}</span>`
-        + `<span class="bar-value">空き ${bytes(drive.free)} / ${bytes(drive.total)}（使用 ${percent(percentUsed, 0)}）</span>`
-        + `<div class="bar-track"><div class="bar-fill" style="width:${Math.max(1, Math.min(100, percentUsed))}%"></div></div>`
-        + '</div>';
-    }).join('') : '<p class="muted">ドライブ情報を取得できませんでした（管理者権限が必要な場合があります）。</p>';
-    byId('driveHealth').textContent = data.driveStatus?.health || statusLabel(data.driveStatus?.status || 'unavailable');
-    byId('driveHealth').className = `chip ${data.driveStatus?.health === '正常' ? '' : 'muted'}`;
+    renderDriveList(byId('driveList'), data.drives);
+    byId('driveHealth').textContent = `物理ディスクの状態 ${data.driveStatus?.health || '未取得'}`;
 
     const hardware = data.hardware || {};
     const rows = [
       ['CPU', data.cpu?.name || '--'],
       ['CPUコア', data.cpu?.cores ? `${integer(data.cpu.cores)} スレッド` : '--'],
-      ['CPUクロック', data.cpu?.clockMhz ? `${integer(data.cpu.clockMhz)} MHz` : '未取得'],
       ['GPU', data.gpu?.name || '未取得'],
       ['メモリ', data.ram?.totalBytes ? `${bytes(data.ram.totalBytes)}（使用 ${bytes(data.ram.usedBytes)}）` : '--'],
       ['OS', hardware.system?.os || '--'],

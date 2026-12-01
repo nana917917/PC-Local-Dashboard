@@ -192,7 +192,7 @@
           <p id="historyChartEmpty" class="empty hidden">この期間の記録はありません。</p>
         </div>
         <p id="historyChartNote" class="chart-note"></p>
-        <div class="chart-controls"><button id="historyZoomIn" type="button">拡大</button><button id="historyZoomOut" type="button">縮小</button><button id="historyZoomReset" type="button">全体</button><span id="historySelection">グラフをタップして詳細を確認</span></div>
+        <div class="chart-controls"><button id="historyZoomIn" type="button">拡大</button><button id="historyZoomOut" type="button">縮小</button><button id="historyZoomReset" type="button">全体</button><button id="historyCopy" type="button">画像をコピー</button><span id="historySelection" role="status">グラフをタップして詳細を確認</span></div>
         <p id="historyBrief" class="chart-summary"></p>
         <div class="kpi-grid">
           <article><span>合計（推定）</span><strong id="kpiCost">--</strong><small id="kpiKwh">--</small></article>
@@ -211,6 +211,28 @@
         </div>
         <p class="chart-note">記録が不足している期間とは比較しません。長さが違う期間は「単純比較」と表示します。</p>
       </section>
+      <details class="panel">
+        <summary>任意の2期間を比較</summary>
+        <form id="experimentForm" class="analysis-controls">
+          <label>A 開始日 <input type="date" name="beforeFrom" required></label>
+          <label>A 終了日 <input type="date" name="beforeTo" required></label>
+          <label>B 開始日 <input type="date" name="afterFrom" required></label>
+          <label>B 終了日 <input type="date" name="afterTo" required></label>
+          <button type="submit" class="button secondary">比較</button>
+        </form>
+        <p class="chart-note">設定変更前後など、2つの期間を現在の単価・補正値で集計します。終了日も集計に含みます。</p>
+        <div id="experimentResult" aria-live="polite"></div>
+      </details>
+      <details class="panel">
+        <summary>節電効果を試算</summary>
+        <form id="savingsForm" class="analysis-controls">
+          <label>削減する平均電力（W） <input type="number" name="watts" min="0" max="10000" step="0.1" value="20" required></label>
+          <label>1日あたりの対象時間 <input type="number" name="hours" min="0" max="24" step="0.1" value="8" required></label>
+          <label>月あたりの日数 <input type="number" name="days" min="0" max="31" step="1" value="30" required></label>
+          <button type="submit" class="button secondary">試算</button>
+        </form>
+        <p id="savingsResult" class="chart-note" aria-live="polite"></p>
+      </details>
 
       <details class="panel details-panel" open>
         <summary><span>数値の確認表</span><small id="historyTableSummary">区間ごとの値</small></summary>
@@ -228,7 +250,7 @@
       </details>
 
       <details class="panel details-panel">
-        <summary><span>気づき（ピーク・アイドル・記録のない時間）</span><small id="insightSummary">自動抽出</small></summary>
+        <summary><span>ピーク・低負荷・欠損</span><small id="insightSummary"></small></summary>
         <section class="detail-content">
           <div class="two-column">
             <article class="detail-card">
@@ -236,7 +258,7 @@
               <div id="eventList" class="list-block"></div>
             </article>
             <article class="detail-card">
-              <h3>長く続いたアイドル</h3>
+              <h3>低負荷の区間候補</h3>
               <div id="idleList" class="list-block"></div>
             </article>
             <article class="detail-card">
@@ -287,9 +309,8 @@
     <section id="sessionsView" class="view">
       <div class="view-intro">
         <div>
-          <p class="eyebrow">SESSIONS</p>
-          <h2>PCを使った時間ごとの分析</h2>
-          <p class="muted">1秒ごとの記録から、電源が入っていた区間をまとめます。</p>
+          <h2>使用状況</h2>
+          <p class="muted">1秒ごとの電力記録とアプリの動作履歴</p>
         </div>
         <div class="segmented" id="sessionDays">
           <button data-days="7">7日</button><button data-days="30" class="active">30日</button><button data-days="90">90日</button>
@@ -301,17 +322,20 @@
         <div id="activitySummary" class="activity-summary"></div>
         <p id="idleSavings" class="chart-note"></p>
       </section>
-      <section class="panel"><div class="panel-heading"><h2>ゲームの記録区間</h2><span class="muted">起動中のPC全体の電力</span></div><div id="gameSessions" class="session-grid"></div></section>
-      <details class="panel"><summary>アプリ別の確認できた記録</summary><p id="activityNote" class="chart-note"></p><div class="table-wrap"><table><thead><tr><th>アプリ</th><th>分類</th><th>確認時間</th><th>平均PC電力</th><th>最大PC電力</th><th>kWh</th><th>推定料金</th></tr></thead><tbody id="activityApps"></tbody></table></div></details>
+      <section class="panel">
+        <div class="panel-heading"><h2>ゲーム履歴</h2></div>
+        <div class="table-wrap"><table><thead><tr><th>ゲーム</th><th>開始</th><th>終了</th><th>確認時間</th><th>平均PC電力</th><th>推定料金</th></tr></thead><tbody id="gameSessions"></tbody></table></div>
+        <p class="chart-note">同じゲームの記録は空白が2分以内ならまとめ、区間が1分以上のものを表示します。電力・料金は確認できた時間におけるPC全体の推定値です。</p>
+      </section>
+      <details class="panel"><summary>アプリ別の動作履歴</summary><p id="activityNote" class="chart-note"></p><label>アプリ名で絞り込む <input type="search" id="activitySearch" autocomplete="off"></label><div class="table-wrap"><table><thead><tr><th>アプリ</th><th>分類</th><th>確認時間</th><th>平均PC電力</th><th>最大PC電力</th><th>kWh</th><th>推定料金</th></tr></thead><tbody id="activityApps"></tbody></table></div></details>
       <details class="panel"><summary>使用状況タイムライン</summary><div id="activityTimeline" class="activity-timeline"></div></details>
-      <section id="sessionCards" class="session-grid"></section>
       <details class="panel details-panel" open>
         <summary><span>セッション一覧</span><small id="sessionTableSummary">--</small></summary>
         <section class="detail-content">
           <div class="table-wrap">
             <table>
               <thead>
-                <tr><th>開始</th><th>終了</th><th>継続</th><th>平均W</th><th>最大W</th><th>kWh</th><th>推定料金</th><th>主なアプリ</th><th>アイドル</th><th>状態</th></tr>
+                <tr><th>開始</th><th>終了</th><th>継続</th><th>記録時間</th><th>平均W</th><th>最大W</th><th>kWh</th><th>推定料金</th><th>主なアプリ</th><th>低負荷</th><th>状態</th></tr>
               </thead>
               <tbody id="sessionRows"></tbody>
             </table>
@@ -325,18 +349,39 @@
     <section id="systemView" class="view">
       <div class="view-intro">
         <div>
-          <p class="eyebrow">PC STATUS</p>
-          <h2>いまのPCの状態</h2>
-          <p class="muted">この画面を開いている間だけ更新します。取得できない項目は0ではなく「未取得」「未対応」と表示します。</p>
+          <h2>PCモニター</h2>
+          <p class="muted">部品ごとの現在値と、WattSealの履歴</p>
         </div>
         <div class="segmented" id="systemRanges">
           <button data-system-range="15m" class="active">直近15分</button><button data-system-range="today">今日</button>
         </div>
       </div>
       <section class="panel">
-        <div class="panel-heading"><div><p class="eyebrow">SENSORS</p><h2>取得できている情報</h2></div><span id="systemUpdated" class="muted">--</span></div>
-        <div id="systemItems" class="sensor-grid"></div>
+        <div class="panel-heading"><h2>現在の状態</h2><span id="systemUpdated" class="muted">--</span></div>
+        <div id="systemItems" class="sensor-groups"></div>
       </section>
+      <details class="panel" id="analysisPanel">
+        <summary>時系列分析</summary>
+        <form id="analysisForm" class="analysis-controls">
+          <label>開始 <input type="datetime-local" id="analysisStart" required></label>
+          <label>終了 <input type="datetime-local" id="analysisEnd" required></label>
+          <button class="button secondary" type="submit">表示</button>
+          <button class="button secondary local-only" id="analysisLoadEvents" type="button" hidden>Windowsイベントを取得</button>
+        </form>
+        <p class="chart-note" id="analysisStatus" role="status">時間帯を指定すると、同じ時間軸で電力・使用率・転送速度を確認できます。</p>
+        <div id="analysisResult" hidden>
+          <label class="analysis-cursor">確認する時刻 <input id="analysisCursor" type="range" min="0" max="0" value="0"></label>
+          <dl class="detail-list analysis-values" id="analysisValues"></dl>
+          <div id="analysisCharts"></div>
+          <div id="analysisEvents"></div>
+        </div>
+      </details>
+      <details class="panel local-diagnostics">
+        <summary>通信品質を診断</summary>
+        <p class="chart-note">次のボタンを押すと、既定経路のゲートウェイと外部の1.1.1.1へ最大各8回のPingを送ります。</p>
+        <button id="diagnoseNetwork" class="button secondary" type="button">Pingを測定</button>
+        <div id="networkDiagnosticResult" aria-live="polite"></div>
+      </details>
       <section class="panel chart-panel">
         <div class="panel-heading"><div><p class="eyebrow">UTILIZATION</p><h2>CPU・GPU・メモリ使用率</h2></div><span id="usageAvailability" class="muted">%</span></div>
         <div class="chart-wrap">
@@ -346,7 +391,7 @@
       </section>
       <section class="two-column">
         <article class="panel">
-          <div class="panel-heading"><div><p class="eyebrow">DRIVES</p><h2>ドライブの空き容量</h2></div><span id="driveHealth" class="chip muted">--</span></div>
+          <div class="panel-heading"><h2>ドライブの空き容量</h2><span id="driveHealth" class="muted">--</span></div>
           <div id="driveList" class="bar-list"></div>
         </article>
         <article class="panel">
@@ -365,7 +410,12 @@
         </div>
         <button id="reloadStorage" class="button secondary" type="button">容量画面を再読込</button>
       </div>
+      <section class="panel">
+        <div class="panel-heading"><h2>現在の空き容量</h2></div>
+        <div id="storageCurrentDrives" class="bar-list">読み込み中…</div>
+      </section>
       <section class="panel storage-status">
+        <div class="panel-heading"><h2>保存済みスキャン</h2></div>
         <div class="insight-grid">
           <article><span>スキャン状態</span><strong id="storageState">確認中</strong><small id="storageStateDetail">--</small></article>
           <article><span>最終スキャン</span><strong id="storageLastScan">--</strong><small id="storageLastScanDetail">--</small></article>
@@ -441,7 +491,7 @@
       </section>
 
       <section id="categorySettings" class="settings-view">
-        <label class="stacked">ゲームとして分類するキーワード<textarea id="gameKeywords" rows="3" placeholder="steam, terraria, ゲームのexe名"></textarea></label>
+        <label class="stacked">ゲームとして分類するキーワード<textarea id="gameKeywords" rows="3" placeholder="terraria, ゲームのexe名"></textarea></label>
         <label class="stacked">アプリごとの分類（1行に1つ「exe名 = 分類」）<textarea id="appCategoryMap" rows="6" placeholder="chrome.exe = browser&#10;code.exe = dev&#10;steam.exe = game"></textarea></label>
         <div class="dialog-actions in-section">
           <button class="button" type="submit">保存して再計算</button>

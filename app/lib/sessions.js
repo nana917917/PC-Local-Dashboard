@@ -13,34 +13,31 @@ const {
   periodSecondsExpression,
   wattsExpression,
 } = require('./db');
-const { applyAdjustments, adjustedWatts, categoryFor, processSampleFilter, processWindow } = require('./aggregate');
+const { applyAdjustments, adjustedWatts, adjustedWattsExpression, categoryFor, idleThreshold, processSampleFilter, processWindow } = require('./aggregate');
 
 const BUCKET_MS = 5 * 60000;
 const MAX_SESSIONS = 12;
-
-function idleThreshold(config) {
-  return Math.max(20, Number(config.baseWatts || 0) + Number(config.monitorWatts || 0) + 15);
-}
 
 function readSessionBuckets(db, since, config) {
   const watts = wattsExpression(db, 'total_data');
   const energy = energyExpression(db, 'total_data');
   if (!watts || !energy) return [];
   const seconds = periodSecondsExpression(db, 't');
+  const clipped = `MIN(${seconds}, ($now - t.timestamp) / 1000.0)`;
   const aggregated = aggregatedExpression(db, 'd', 't');
   const threshold = idleThreshold(config);
   return db.prepare(`
     SELECT CAST(t.timestamp / ${BUCKET_MS} AS INTEGER) * ${BUCKET_MS} AS bucket,
            COUNT(*) AS samples,
-           COALESCE(SUM(${energy}), 0) AS energy_uj,
-           COALESCE(SUM(${seconds}), 0) AS active_seconds,
-           SUM(CASE WHEN ${watts} <= ${threshold} THEN ${seconds} ELSE 0 END) AS idle_seconds,
+           COALESCE(SUM(${energy} * (${clipped} / ${seconds})), 0) AS energy_uj,
+           COALESCE(SUM(${clipped}), 0) AS active_seconds,
+           SUM(CASE WHEN ${adjustedWattsExpression(watts, config)} <= $threshold THEN ${clipped} ELSE 0 END) AS idle_seconds,
            MAX(${watts}) AS max_watts,
            MIN(t.timestamp) AS first_ts,
-           MAX(t.timestamp) AS last_ts
+           MAX(MIN(t.timestamp + ${seconds} * 1000, $now)) AS last_ts
       FROM timestamp t JOIN total_data d ON d.timestamp_id = t.id
-     WHERE t.timestamp >= ? AND NOT (${aggregated})
-     GROUP BY bucket ORDER BY bucket`).all(since);
+     WHERE t.timestamp >= $since AND t.timestamp < $now AND NOT (${aggregated}) AND ${watts} IS NOT NULL
+     GROUP BY bucket ORDER BY bucket`).all({ $threshold: threshold, $now: Date.now(), $since: since });
 }
 
 function sessionApps(db, start, end, config) {

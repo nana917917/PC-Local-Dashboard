@@ -19,7 +19,7 @@ if ($targetApp -eq $sourceApp) { throw 'ソースと配置先が同じです。'
 $nodeCommand = Get-Command node.exe -ErrorAction Stop
 $nodeVersion = [version]((& $nodeCommand.Source --version).Trim().TrimStart('v'))
 if ($nodeVersion -lt [version]'22.5.0') { throw 'Node.js 22.5以降が必要です。' }
-$backupRoot = Join-Path $targetFull ('updates\before-v013-' + (Get-Date -Format 'yyyyMMdd-HHmmss-fff'))
+$backupRoot = Join-Path $targetFull ('updates\before-update-' + (Get-Date -Format 'yyyyMMdd-HHmmss-fff'))
 New-Item -ItemType Directory -Path $backupRoot -Force | Out-Null
 
 # 記録エンジンには触れず、この配置先の表示プロセスだけを終了する。

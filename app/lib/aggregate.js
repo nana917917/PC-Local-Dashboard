@@ -51,6 +51,15 @@ function adjustedWatts(rawWatts, config) {
   return Number(rawWatts || 0) * scale + Number(config.baseWatts || 0) + Number(config.monitorWatts || 0);
 }
 
+function adjustedWattsExpression(watts, config) {
+  const scale = Number(config.sensorFactor || 1) * Number(config.wallCalibration || 1);
+  return `((${watts}) * ${scale} + ${adjustedWatts(0, config)})`;
+}
+
+function idleThreshold(config) {
+  return Number(config.idleWatts ?? 60);
+}
+
 function groupExpression(granularity, bucketSeconds) {
   const sizeMs = Math.max(1, Number(bucketSeconds || 3600)) * 1000;
   if (granularity === 'month') return "strftime('%Y-%m', t.timestamp / 1000, 'unixepoch', 'localtime')";
@@ -121,11 +130,11 @@ function readGroupedRows(db, bounds, granularity, bucketSeconds) {
            COUNT(*) AS samples,
            SUM(CASE WHEN ${watts} IS NULL THEN 1 ELSE 0 END) AS null_samples,
            SUM(CASE WHEN ${watts} = 0 THEN 1 ELSE 0 END) AS zero_samples,
-           COALESCE(SUM(${energy}), 0) AS energy_uj,
-           COALESCE(SUM(${seconds}), 0) AS active_seconds,
+           COALESCE(SUM(CASE WHEN ${watts} IS NOT NULL THEN ${energy} END), 0) AS energy_uj,
+           COALESCE(SUM(CASE WHEN ${watts} IS NOT NULL THEN ${seconds} END), 0) AS active_seconds,
            SUM(${aggregated}) AS rollup_rows,
-           MIN(${watts}) AS min_watts,
-           MAX(${watts}) AS max_watts,
+           MIN(CASE WHEN NOT (${aggregated}) THEN ${watts} END) AS min_watts,
+           MAX(CASE WHEN NOT (${aggregated}) THEN ${watts} END) AS max_watts,
            MIN(t.timestamp) AS first_ts,
            MAX(t.timestamp) AS last_ts
       FROM timestamp t
@@ -296,7 +305,7 @@ function summarizeBuckets(buckets, bounds, granularity) {
     maxWatts,
     minWatts,
     // 1時間平均しかない区間が混ざる場合、最大Wは「1秒記録がある区間だけ」の値になる
-    maxWattsPartial: bucketsWithoutMax > 0 && maxWatts != null,
+    maxWattsPartial: rollupBuckets > 0 && maxWatts != null,
     bucketsWithoutMax,
     samples,
     readableSamples,
@@ -313,6 +322,21 @@ function summarizeBuckets(buckets, bounds, granularity) {
     peakCostBucket: peakCostBucket && !peakCostBucket.missing ? peakCostBucket : null,
     peakWattsBucket: peakWattsBucket && !peakWattsBucket.missing ? peakWattsBucket : null,
   };
+}
+
+// 表示区間ごとの平均値を、実際に記録された秒数で重み付けする。
+function intervalPowerPercentiles(buckets) {
+  const ordered = buckets.filter((bucket) => !bucket.missing && bucket.activeSeconds > 0 && Number.isFinite(bucket.averageWatts))
+    .sort((a, b) => a.averageWatts - b.averageWatts);
+  const seconds = ordered.reduce((total, bucket) => total + bucket.activeSeconds, 0);
+  let cumulative = 0;
+  let medianWatts = null;
+  for (const bucket of ordered) {
+    cumulative += bucket.activeSeconds;
+    if (cumulative >= seconds * .5 && medianWatts == null) medianWatts = bucket.averageWatts;
+    if (cumulative >= seconds * .95) return { medianWatts, p95Watts: bucket.averageWatts };
+  }
+  return { medianWatts: null, p95Watts: null };
 }
 
 function periodTotals(db, bounds, granularity, bucketSeconds, config) {
@@ -424,11 +448,16 @@ const CATEGORY_RULES = Object.freeze([
   { key: 'system', keywords: ['system', 'svchost', 'dwm', 'searchhost', 'startmenuexperience', 'shellexperience', 'runtimebroker', 'audiodg', 'defender', 'msmpeng', 'antimalware', 'nvidia', 'wattseal', 'registry', 'lsass', 'csrss', 'wininit', 'services', 'taskhostw', 'ctfmon', 'sihost', 'fontdrvhost', 'nvdisplay'] },
 ]);
 
+const GAME_LAUNCHERS = /^(?:steam(?:webhelper|service|errorreporter(?:64)?|overlayui)?|gameoverlayui(?:64)?|epicgameslauncher|epicwebhelper|riotclient(?:services|ux|uxrender)?|battle\.net(?: helper)?|eadesktop|eabackgroundservice|ubisoftconnect|upc|goggalaxy|galaxyclient)(?:\.exe)?$/;
+const LAUNCHER_KEYWORDS = new Set(['steam', 'epicgames', 'riotclient']);
+
 function categoryFor(name, config) {
-  const normalized = String(name || '').toLowerCase();
-  const mapped = config.appCategoryMap?.[normalized];
+  const original = String(name || '').toLowerCase();
+  const normalized = original.split(/[\\/]/).pop();
+  const mapped = config.appCategoryMap?.[original] || config.appCategoryMap?.[normalized];
+  if (GAME_LAUNCHERS.test(normalized) && (!mapped || mapped === 'game')) return { key: 'system', source: 'launcher' };
   if (mapped) return { key: mapped, source: 'manual' };
-  if ((config.gameKeywords || []).some((keyword) => keyword && normalized.includes(keyword))) {
+  if ((config.gameKeywords || []).some((keyword) => keyword && !LAUNCHER_KEYWORDS.has(keyword) && normalized.includes(keyword))) {
     return { key: 'game', source: 'keyword' };
   }
   const matched = CATEGORY_RULES.find((rule) => rule.keywords.some((keyword) => normalized.includes(keyword)));
@@ -442,7 +471,7 @@ function processWindow(db, bounds, options = {}) {
   const maxDays = Number(options.maxDays || 30);
   const empty = { bounds, rows: 0, scannedRows: 0, step: 1, limited: false, sampled: false, first: null, last: null, note: null };
   try {
-    const start = Math.max(bounds.start, Date.now() - maxDays * DAY_MS);
+    const start = Math.max(bounds.start, (options.now ?? Date.now()) - maxDays * DAY_MS);
     const row = db.prepare(`
       SELECT MIN(t.timestamp) AS first, MAX(t.timestamp) AS last, COUNT(*) AS rows
         FROM process_data p JOIN timestamp t ON t.id = p.timestamp_id
@@ -712,21 +741,23 @@ function powerEvents(buckets, options = {}) {
 
 // 長時間アイドル（電力をほとんど使わずに記録が続いた区間）
 function idleRuns(buckets, config, options = {}) {
-  const threshold = Number(options.thresholdWatts || Math.max(20, Number(config.baseWatts || 0) + Number(config.monitorWatts || 0) + 15));
+  const threshold = Number(options.thresholdWatts ?? idleThreshold(config));
   const runs = [];
   let current = null;
   for (const bucket of buckets) {
-    const isIdle = !bucket.missing && bucket.averageWatts != null && bucket.averageWatts <= threshold;
-    if (!isIdle) {
+    const isIdle = !bucket.missing && !bucket.rollup && bucket.activeSeconds > 0
+      && bucket.averageWatts != null && bucket.averageWatts <= threshold;
+    if (!isIdle || (current && bucket.timestamp > current.end)) {
       if (current && current.seconds >= 2 * 3600) runs.push(current);
       current = null;
-      continue;
     }
+    if (!isIdle) continue;
     if (!current) current = { start: bucket.timestamp, end: bucket.end || bucket.timestamp, seconds: 0, averageWatts: 0, samples: 0 };
     current.end = bucket.end || bucket.timestamp;
-    current.seconds = (current.end - current.start) / 1000;
-    current.averageWatts = bucket.averageWatts;
-    current.samples += 1;
+    current.averageWatts = (current.averageWatts * current.seconds + bucket.averageWatts * bucket.activeSeconds)
+      / (current.seconds + bucket.activeSeconds);
+    current.seconds += bucket.activeSeconds;
+    current.samples += bucket.readableSamples;
   }
   if (current && current.seconds >= 2 * 3600) runs.push(current);
   return runs.sort((a, b) => b.seconds - a.seconds).slice(0, 6);
@@ -757,6 +788,7 @@ module.exports = {
   CATEGORY_RULES,
   applyAdjustments,
   adjustedWatts,
+  adjustedWattsExpression,
   applicationBreakdown,
   applicationUsage,
   buildBuckets,
@@ -770,6 +802,8 @@ module.exports = {
   gapsInRange,
   hourlyProfile,
   idleRuns,
+  idleThreshold,
+  intervalPowerPercentiles,
   periodTotals,
   powerEvents,
   processSampleFilter,

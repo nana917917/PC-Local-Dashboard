@@ -17,11 +17,13 @@ const { createCache } = require('./lib/cache');
 const { createDatabase, hasTable, wattsExpression, aggregatedExpression, periodSecondsExpression } = require('./lib/db');
 const {
   applicationBreakdown, classifyState, compareTotals, componentBreakdown,
-  currentReading, dailyHeatmap, gapsInRange, hourlyProfile, idleRuns, periodTotals, powerEvents,
+  currentReading, dailyHeatmap, gapsInRange, hourlyProfile, idleRuns, intervalPowerPercentiles, periodTotals, powerEvents,
 } = require('./lib/aggregate');
 const { recentSessions } = require('./lib/sessions');
 const { activityReport } = require('./lib/activity');
-const { systemPayload, usageHistory, cpuUsagePercent } = require('./lib/system');
+const { systemPayload, usageHistory, cpuUsagePercent, driveStatus, gpuStatus } = require('./lib/system');
+const { readAnalysis, readWindowsEvents } = require('./lib/analysis');
+const { runLatencyCheck } = require('./lib/latency');
 const { buildCsv, buildJson, createDatabaseBackup, deleteRange, temporaryBackupPath } = require('./lib/export');
 const { DAY_MS, comparisonBounds, formatDateInput, granularityForSpan, localStartOfMonth, safeRange } = require('./lib/time');
 const {
@@ -43,7 +45,7 @@ const STORAGE_PORT = Number(process.env.PC_STORAGE_PORT || 17892);
 // Tailscale Serve は必ずこの読取専用口へ向ける。本体APIとは別のHTTPサーバーで、
 // loopback 経由でも権限を LAN として固定する。
 const READ_ONLY_PORT = Number(process.env.PC_POWER_READONLY_PORT || 17893);
-const APP_VERSION = '0.13.1';
+const APP_VERSION = '0.14.0-rc.1';
 // 既定は「ブラウザーを閉じて約10分」。PC_POWER_IDLE_MSは動作確認用の上書き（通常は使わない）。
 const IDLE_EXIT_MS = Number(process.env.PC_POWER_IDLE_MS || 10 * 60 * 1000);
 
@@ -249,7 +251,7 @@ function withDb(work) {
 function configSignature(config) {
   return [
     config.electricityRate, config.sensorFactor, config.wallCalibration,
-    config.baseWatts, config.monitorWatts, config.thresholdWatts,
+    config.baseWatts, config.monitorWatts, config.thresholdWatts, config.idleWatts,
     JSON.stringify(config.appCategoryMap), JSON.stringify(config.gameKeywords),
   ].join('-');
 }
@@ -291,6 +293,7 @@ function resolvePeriod(params, config) {
 
   const requestedGranularity = String(params.get('granularity') || 'auto');
   let { granularity, bucketSeconds } = granularityForSpan(bounds.end - bounds.start);
+  if (key === 'month') { granularity = 'day'; bucketSeconds = 86400; }
   if (['minute', 'hour', 'day', 'month'].includes(requestedGranularity)) {
     granularity = requestedGranularity;
     bucketSeconds = granularity === 'minute' ? 60 : granularity === 'hour' ? 3600 : granularity === 'day' ? 86400 : 0;
@@ -558,6 +561,7 @@ function historyPayload(params, config) {
     bucketSeconds: report.bucketSeconds,
     config,
     totals: { ...report.totals, adjustedKwh: report.totals.kwh },
+    powerPercentiles: intervalPowerPercentiles(report.buckets),
     quality: state.quality,
     warnings: state.warnings,
     comparison: report.comparison,
@@ -688,6 +692,7 @@ async function storageStatusPayload() {
     lastScanAt: null,
     lastScanBytes: null,
     scanState: 'unknown',
+    currentDrives: [],
   };
   try {
     const saved = require('./storage-map/saved-results').readResultMetadata(path.dirname(STORAGE_RESULT_PATH));
@@ -707,14 +712,20 @@ async function storageStatusPayload() {
       payload.running = true;
       payload.scanning = status?.status === 'scanning';
       payload.scanState = status?.status || 'unknown';
-      payload.lastScanAt = status?.finishedAt || status?.lastScanAt || payload.lastScanAt;
-      payload.rootPath = status?.rootPath || payload.rootPath;
+      if (!payload.lastScanAt && status?.status === 'ready') {
+        payload.lastScanAt = status.finishedAt || null;
+        payload.rootPath = status.rootPath || null;
+      }
+      payload.activeScanPath = payload.scanning ? status?.rootPath : null;
       payload.scannedFiles = Number(status?.scannedFiles || 0);
       payload.scannedFolders = Number(status?.scannedFolders || 0);
       payload.scannedBytes = Number(status?.scannedBytes || 0);
       payload.elapsedSeconds = status?.startedAt ? Math.max(0, ((status.finishedAt || Date.now()) - status.startedAt) / 1000) : 0;
     }
   } catch (_) {}
+  const current = await driveStatus();
+  payload.currentDrives = current.drives;
+  payload.currentDriveStatus = current.status;
   return payload;
 }
 
@@ -725,19 +736,24 @@ async function storageStatusPayload() {
 let systemCache = { at: 0, range: null, payload: null };
 let systemPending = null;
 let briefCpu = { at: 0, value: null };
+let briefGpu = { at: 0, value: { available: false, status: 'pending' } };
+const systemHistoryCache = createCache({ ttlMs: 30000, maxEntries: 2 });
 
-function systemBrief(config) {
-  if (!systemPending && Date.now() - systemCache.at >= 10000) systemPayloadCached(config, '15m').catch(() => {});
+function systemBrief() {
+  if (Date.now() - briefGpu.at >= 15000) {
+    briefGpu.at = Date.now();
+    gpuStatus().then((value) => { briefGpu.value = value; }).catch(() => { briefGpu.value = { available: false, status: 'unavailable' }; });
+  }
   if (Date.now() - briefCpu.at >= 2000) briefCpu = { at: Date.now(), value: cpuUsagePercent() };
   const total = os.totalmem();
-  return { generatedAt: Date.now(), cpu: { usagePercent: briefCpu.value }, ram: { totalBytes: total, usedBytes: total - os.freemem() }, gpu: systemCache.payload?.gpu || { available: false, status: 'pending' }, uptimeSeconds: os.uptime() };
+  return { generatedAt: Date.now(), cpu: { usagePercent: briefCpu.value }, ram: { totalBytes: total, usedBytes: total - os.freemem() }, gpu: briefGpu.value, uptimeSeconds: os.uptime() };
 }
 
-async function systemPayloadCached(config, range) {
+async function systemPayloadCached(range) {
   // 同時接続の初回要求も同じPromiseを共有する。取得完了前のキャッシュ欠落による重複を防ぐ。
   const project = (payload) => {
     if (range !== 'today') return payload;
-    const history = withDb((db) => usageHistory(db, 'today'));
+    const history = systemHistoryCache.get(new Date().toDateString(), () => withDb((db) => usageHistory(db, 'today'))).value;
     return { ...payload, usageHistory: history.points, usageAvailability: history.availability };
   };
   if (systemPending) return project(await systemPending);
@@ -745,7 +761,7 @@ async function systemPayloadCached(config, range) {
     return project({ ...systemCache.payload, cached: true, cacheAgeMs: Date.now() - systemCache.at });
   }
   systemPending = (async () => {
-    const payload = await withDb((db) => systemPayload({ db, config, range: '15m' }));
+    const payload = await withDb((db) => systemPayload({ db, range: '15m', collectorPath: WATTSEAL_PATH }));
     systemCache = { at: Date.now(), range, payload };
     return { ...payload, cached: false, cacheAgeMs: 0 };
   })();
@@ -785,9 +801,10 @@ function breakdownPayload(params, config) {
 function sessionsPayload(params, config) {
   const days = numberParam(params.get('days'), 30, 1, 400);
   const since = Date.now() - days * DAY_MS;
-  const cacheKey = `sessions:${Math.round(since / 600000)}:${configSignature(config)}`;
+  const limit = numberParam(params.get('limit'), 20, 1, 100);
+  const cacheKey = `sessions:${days}:${limit}:${Math.round(since / 600000)}:${configSignature(config)}`;
   const result = heavyCache.get(cacheKey, () => withDb((db) => recentSessions(db, config, {
-    maxSessions: numberParam(params.get('limit'), 20, 1, 100),
+    maxSessions: limit,
     detailSessions: 6,
     since,
   })));
@@ -800,6 +817,41 @@ function sessionsPayload(params, config) {
     cached: result.cached,
     estimatedNotice: 'セッションの電力量・料金は記録から求めた推定値です。アプリ名は各時点で最も電力を使用していたアプリ（推定）です。',
   };
+}
+
+function analysisBounds(params) {
+  const end = Number(params.get('end'));
+  const start = Number(params.get('start'));
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start <= 0
+      || end <= start || end - start > 7 * DAY_MS || end > Date.now() + 60000) {
+    throw httpError('開始と終了を指定してください。調べられる範囲は過去7日分までです。');
+  }
+  return { start, end };
+}
+
+function energyComparison(params, config) {
+  const now = new Date();
+  const boundsFor = (prefix) => {
+    const from = params.get(`${prefix}From`);
+    const to = params.get(`${prefix}To`);
+    const bounds = safeRange('custom', { customStart: from, customEnd: to, now });
+    if (!bounds || from > to || bounds.end - bounds.start > 367 * DAY_MS) {
+      throw httpError('開始日と終了日を指定してください。各期間は1年程度まで集計できます。');
+    }
+    return bounds;
+  };
+  const before = boundsFor('before');
+  const after = boundsFor('after');
+  const key = `experiment:${before.start}:${Math.floor(before.end / 60000)}:${after.start}:${Math.floor(after.end / 60000)}:${configSignature(config)}`;
+  return heavyCache.get(key, () => withDb((db) => {
+    const baseline = periodTotals(db, before, 'day', 86400, config).totals;
+    const changed = periodTotals(db, after, 'day', 86400, config).totals;
+    const comparison = compareTotals(changed, { bounds: before, totals: baseline }, { label: '期間A' });
+    const fields = ({ activeSeconds, averageWatts, kwh, cost, coveragePercent, resolution }) =>
+      ({ activeSeconds, averageWatts: activeSeconds ? averageWatts : null, kwh, cost, coveragePercent, resolution });
+    return { before: fields(baseline), after: fields(changed), comparable: comparison.comparable,
+      reason: comparison.reason, sameLength: Math.abs((before.end - before.start) - (after.end - after.start)) <= 60000 };
+  })).value;
 }
 
 async function execFileText(file, args, options = {}) {
@@ -992,7 +1044,7 @@ function streamFile(res, filePath, options) {
 
 const READ_ONLY_LAN_ALLOWED = new Set([
   '/api/ping', '/api/summary', '/api/history', '/api/realtime', '/api/system', '/api/data-status',
-  '/api/breakdown', '/api/sessions', '/api/activity',
+  '/api/breakdown', '/api/sessions', '/api/activity', '/api/analysis', '/api/energy-comparison',
   '/api/access-info', '/api/settings', '/api/storage-status',
 ]);
 
@@ -1082,9 +1134,33 @@ async function handleDashboardRequest(req, res, forcedKind = null) {
       return;
     }
     if (req.method === 'GET' && url.pathname === '/api/activity') {
-      const days = numberParam(url.searchParams.get('days'), 7, 1, 90);
-      const result = heavyCache.get(`activity:${days}:${configSignature(config)}:${config.idleWatts}`, () => withDb((db) => activityReport(db, config, days)));
+      const brief = url.searchParams.get('brief') === '1';
+      const days = brief ? 1 : numberParam(url.searchParams.get('days'), 7, 1, 90);
+      const result = heavyCache.get(`activity:${new Date().toDateString()}:${days}:${brief}:${configSignature(config)}`,
+        () => withDb((db) => activityReport(db, config, days, Date.now(), { brief })));
       jsonResponse(res, 200, result.value);
+      return;
+    }
+    if (req.method === 'GET' && url.pathname === '/api/analysis') {
+      const { start, end } = analysisBounds(url.searchParams);
+      const span = end - start;
+      const stepMs = span <= 30 * 60000 ? 15000 : span <= DAY_MS ? 300000 : 900000;
+      const key = `analysis:${start}:${end}:${configSignature(config)}`;
+      const result = heavyCache.get(key, () => withDb((db) => readAnalysis(db, start, end, stepMs, config)));
+      jsonResponse(res, 200, result.value);
+      return;
+    }
+    if (req.method === 'GET' && url.pathname === '/api/energy-comparison') {
+      jsonResponse(res, 200, energyComparison(url.searchParams, config));
+      return;
+    }
+    if (req.method === 'POST' && url.pathname === '/api/windows-events') {
+      const { start, end } = analysisBounds(url.searchParams);
+      jsonResponse(res, 200, await readWindowsEvents(start, end));
+      return;
+    }
+    if (req.method === 'POST' && url.pathname === '/api/network-diagnostic') {
+      jsonResponse(res, 200, await runLatencyCheck());
       return;
     }
     if (req.method === 'GET' && url.pathname === '/api/realtime') {
@@ -1092,8 +1168,8 @@ async function handleDashboardRequest(req, res, forcedKind = null) {
       return;
     }
     if (req.method === 'GET' && url.pathname === '/api/system') {
-      if (url.searchParams.get('brief') === '1') { jsonResponse(res, 200, systemBrief(config)); return; }
-      const payload = await systemPayloadCached(config, url.searchParams.get('range') || '15m');
+      if (url.searchParams.get('brief') === '1') { jsonResponse(res, 200, systemBrief()); return; }
+      const payload = await systemPayloadCached(url.searchParams.get('range') || '15m');
       jsonResponse(res, 200, payload);
       return;
     }

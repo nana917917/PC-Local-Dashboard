@@ -36,7 +36,7 @@ const DEFAULT_CONFIG = Object.freeze({
   monthlyBudget: 0,
   lanAccess: false,
   gameKeywords: [
-    'steam', 'epicgames', 'riotclient', 'valorant', 'apex', 'genshin',
+    'valorant', 'apex', 'genshin',
     'terraria', 'edf', 'earthdefenseforce', 'darkanddarker', 'mgs', 'metalgear',
   ],
   // --- v0.12 追加キー ---

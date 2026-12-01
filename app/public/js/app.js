@@ -8,6 +8,7 @@ import { createSessionsView } from './views/sessions.js';
 import { createSystemView } from './views/system.js';
 import { createStorageView } from './views/storage.js';
 import { createSettingsView } from './views/settings.js';
+import { createAnalysisView } from './views/analysis.js';
 
 const byId = (id) => document.getElementById(id);
 
@@ -88,7 +89,14 @@ const helpers = {
     setOverallStatus(data);
   },
   async refreshAll() {
-    await Promise.all([loadSummary(), loadHistory(), state.view === 'sessions' ? loadSessions() : Promise.resolve(), state.view === 'system' ? loadSystem() : Promise.resolve()]);
+    const loaders = {
+      home: [loadSummary, loadRealtime, loadSystem, loadActivity],
+      history: [loadHistory],
+      sessions: [loadSessions, loadActivity],
+      system: [loadSystem],
+      storage: [storageView.loadStatus],
+    };
+    await Promise.all(loaders[state.view].map((load) => load()));
   },
   refreshStorage() {
     return storageView.loadStatus();
@@ -113,6 +121,7 @@ const sessionsView = createSessionsView(state);
 const systemView = createSystemView(state);
 const storageView = createStorageView(state);
 const settingsView = createSettingsView(state, helpers);
+const analysisView = createAnalysisView(state);
 
 // ---------------------------------------------------------------- loaders
 
@@ -152,6 +161,7 @@ async function loadHistory() {
     await historyView.load();
     if (token !== state.loadToken) return;
   } catch (error) {
+    historyView.showError(error);
     connectionError(error);
   }
 }
@@ -162,6 +172,7 @@ async function loadSessions() {
   } catch (error) {
     if (error.name === 'AbortError') return;
     byId('sessionNote').textContent = `セッションを取得できませんでした: ${error.message}`;
+    if (!state.sessions) byId('sessionRows').innerHTML = '<tr><td colspan="11">セッションを取得できませんでした。</td></tr>';
   }
 }
 
@@ -174,15 +185,24 @@ async function loadSystem() {
   } catch (error) {
     if (error.name === 'AbortError') return;
     byId('systemUpdated').textContent = `PC状態を取得できませんでした: ${error.message}`;
+    if (!state.system) byId('systemItems').textContent = '取得できるPC状態がありません。';
   }
 }
 
 async function loadActivity() {
   if (document.hidden || !['home', 'sessions'].includes(state.view) || Date.now() < state.retryAfter) return;
   try {
-    const data = await getJson('/api/activity', { days: state.view === 'home' ? 7 : state.sessionDays });
-    homeView.renderActivity(data); sessionsView.renderActivity(data);
-  } catch (error) { if (error.name !== 'AbortError') byId('activityNote').textContent = error.message; }
+    const view = state.view;
+    const days = state.sessionDays;
+    const data = await getJson('/api/activity', view === 'home' ? { brief: 1 } : { days });
+    if (state.view !== view || (view === 'sessions' && state.sessionDays !== days)) return;
+    if (view === 'home') homeView.renderActivity(data);
+    else sessionsView.renderActivity(data);
+  } catch (error) {
+    if (error.name === 'AbortError') return;
+    if (state.view === 'home') byId('homeIdleCost').textContent = '低負荷の記録を取得できませんでした';
+    else byId('activityNote').textContent = error.message;
+  }
 }
 
 // ---------------------------------------------------------------- views
@@ -332,7 +352,10 @@ window.addEventListener('resize', () => {
   if (state.summary) homeView.renderSummary(state.summary);
   if (state.realtime && state.view === 'home') homeView.renderRealtime(state.realtime);
   if (state.history) historyView.render(state.history);
-  if (state.system && state.view === 'system') systemView.render(state.system);
+  if (state.view === 'system') {
+    if (state.system) systemView.render(state.system);
+    analysisView.draw();
+  }
 });
 
 document.addEventListener('visibilitychange', () => {

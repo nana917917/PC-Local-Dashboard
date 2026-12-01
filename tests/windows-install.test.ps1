@@ -19,7 +19,8 @@ try {
         }
         $link = $shell.CreateShortcut((Join-Path $desktop 'PC Local Dashboard.lnk'))
         Assert ($link.Arguments -eq ('"' + (Join-Path $target 'app\dashboard.vbs') + '"')) 'Incorrect desktop link target'
-        Assert ((Get-ItemProperty -LiteralPath $key).DisplayVersion -eq '0.13.1') 'Incorrect app registry version'
+        $expectedVersion = (Get-Content -LiteralPath (Join-Path $PSScriptRoot '..\VERSION') -Raw).Trim()
+        Assert ((Get-ItemProperty -LiteralPath $key).DisplayVersion -eq $expectedVersion) 'Incorrect app registry version'
         Assert ((Get-ItemProperty -LiteralPath $key).UninstallString.Contains((Join-Path $target 'uninstall.ps1'))) 'Incorrect uninstall command'
         # データ保持アンインストール後の登録欠落を再現。
         if ($attempt -eq 1) {

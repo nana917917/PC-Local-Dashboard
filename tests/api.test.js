@@ -13,6 +13,7 @@ const { after, before, describe, it } = require('node:test');
 
 const { createFixture } = require('./fixtures');
 const { collectLocalNetworks } = require('../app/lib/security');
+const { formatDateInput } = require('../app/lib/time');
 
 const root = path.resolve(__dirname, '..');
 const scratch = path.join(root, '_scratch'); fs.mkdirSync(scratch, { recursive: true });
@@ -111,7 +112,12 @@ after(() => {
 describe('リバースプロキシ用の読取専用入口', () => {
   it('許可された全GET APIで端末固有のパス・設定原文・ネットワークを返さない', async () => {
     await withServer('today', async (_port, fixture, reader) => {
-      for (const route of ['ping', 'summary', 'history', 'realtime', 'system', 'data-status', 'breakdown', 'sessions', 'activity', 'access-info', 'settings', 'storage-status']) {
+      const end = Date.now();
+      const day = formatDateInput(end - 86400000);
+      const routes = ['ping', 'summary', 'history', 'realtime', 'system', 'data-status', 'breakdown', 'sessions', 'activity', 'access-info', 'settings', 'storage-status',
+        `analysis?start=${end - 900000}&end=${end}`,
+        `energy-comparison?beforeFrom=${day}&beforeTo=${day}&afterFrom=${day}&afterTo=${day}`];
+      for (const route of routes) {
         const response = await request(reader, `/api/${route}`);
         assert.equal(response.statusCode, 200, route);
         assert.ok(!response.body.includes(fixture.dbPath), route);
@@ -119,13 +125,18 @@ describe('リバースプロキシ用の読取専用入口', () => {
         assert.doesNotMatch(response.body, /[a-z]:\\\\|"(?:databasePath|logDirectory|hardware|appCategoryMap|lanAllowedNetworks|rootPath)":/i, route);
         const payload = JSON.parse(response.body);
         if (route === 'activity' || route === 'breakdown') assert.deepEqual(payload.applications, []);
+        if (route.startsWith('analysis?')) assert.ok(payload.points.length >= 60);
+        if (route.startsWith('energy-comparison?')) {
+          assert.deepEqual(payload.before, payload.after);
+          assert.equal(payload.sameLength, true);
+        }
       }
     });
   });
   it('全変更メソッド・管理GET・偽装ヘッダーを拒否し、静的ファイルからも情報を漏らさない', async () => {
     await withServer('readonly-method-matrix', async (port, fixture, reader) => {
       for (const method of ['POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']) {
-        for (const route of ['/api/settings', '/api/restart', '/api/open-storage', '/api/clear-storage-cache', '/api/clear-power-history', '/api/delete-range']) {
+        for (const route of ['/api/settings', '/api/restart', '/api/open-storage', '/api/clear-storage-cache', '/api/clear-power-history', '/api/delete-range', '/api/windows-events', '/api/network-diagnostic']) {
           const response = await request(reader, route, { method, body: '{}', headers: { Host: '127.0.0.1', Forwarded: 'for=127.0.0.1', 'X-Forwarded-For': '127.0.0.1', 'Tailscale-User-Login': 'test@example.invalid' } });
           assert.equal(response.statusCode, 403, `${method} ${route}`);
         }
@@ -139,6 +150,9 @@ describe('リバースプロキシ用の読取専用入口', () => {
       const html = await request(reader, '/'); assert.ok(!html.body.includes('href="/api/backup/db"'));
       assert.equal((await request(port, '/api/settings', { method: 'POST', noAuth: true, body: '{}' })).statusCode, 403);
       assert.equal((await request(port, '/api/backup/db', { noAuth: true })).statusCode, 403);
+      for (const route of ['/api/windows-events', '/api/network-diagnostic']) {
+        assert.equal((await request(port, route, { method: 'POST', noAuth: true, body: '{}' })).statusCode, 403);
+      }
       assert.equal((await request(port, '/api/settings', { method: 'POST', body: '{}' })).statusCode, 200);
     });
   });
@@ -359,6 +373,8 @@ describe('入力の検証と安全性', () => {
       assert.equal(fallback.range, 'today');
       const badCustom = await request(port, '/api/summary?range=custom&from=2026-13-99&to=abc');
       assert.equal(badCustom.statusCode, 400);
+      assert.equal((await request(port, '/api/analysis?start=1&end=2e20')).statusCode, 400);
+      assert.equal((await request(port, '/api/energy-comparison?beforeFrom=xxx')).statusCode, 400);
       const realtime = await request(port, '/api/realtime?minutes=9999');
       assert.equal(realtime.statusCode, 200);
       assert.equal(JSON.parse(realtime.body).minutes, 15);
