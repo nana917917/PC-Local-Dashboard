@@ -18,7 +18,7 @@ const metricGroups = {
   sensors: ['cpuTemp', 'gpuTemp', 'cpuClock', 'gpuClock', 'cpuFan', 'gpuFanPercent', 'gpuWatts'],
   wifi: ['signalPercent', 'bandGHz', 'receiveMbps', 'sendMbps'],
 };
-const activityLabels = { active: '操作あり', away: '離席', locked: 'ロック' };
+const activityLabels = { active: '操作あり', away: '無操作', locked: 'ロック' };
 
 function addRecordings(series, recordings) {
   if (!recordings) return series;

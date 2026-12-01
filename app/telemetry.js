@@ -8,7 +8,7 @@ const { createConfigStore } = require('./lib/config');
 const { formatDateInput } = require('./lib/time');
 const { createDatabase } = require('./lib/db');
 const { archivePreviousDay } = require('./lib/telemetry-analysis');
-const { FLAGS, telemetryPath, openTelemetry, observation, latest, createActivityWriter, prune } = require('./lib/telemetry-store');
+const { FLAGS, telemetryPath, openTelemetry, observation, latest, createActivityWriter } = require('./lib/telemetry-store');
 const probes = require('./lib/telemetry-probes');
 
 function startTasks({ db, store, services = probes, now = Date.now, onDisabled = () => {}, archiveUsage }) {
@@ -35,7 +35,6 @@ function startTasks({ db, store, services = probes, now = Date.now, onDisabled =
   const busy = new Set();
   let slowBusy = false;
   const last = new Map(tasks.filter((entry) => entry.kind).map(({ kind }) => [kind, latest(db, kind)]));
-  let lastPruned = null;
   let disabledTicks = 0;
   let stopped = false;
 
@@ -53,10 +52,6 @@ function startTasks({ db, store, services = probes, now = Date.now, onDisabled =
     }
     disabledTicks = 0;
     const day = formatDateInput(stamp);
-    if (day !== lastPruned) {
-      prune(db, stamp);
-      lastPruned = day;
-    }
     const jobs = [];
     for (const task of tasks) {
       const key = task.kind || task.flag;

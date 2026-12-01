@@ -10,7 +10,7 @@ export function createSessionsView(state, inspect) {
   const days = byId('recordedUsageDays');
   const body = byId('recordedUsageBody');
   const status = byId('recordedUsageStatus');
-  const states = { active: '操作あり', away: '離席', locked: 'ロック' };
+  const states = { active: '操作あり', away: '無操作', locked: 'ロック' };
   let loading = 0;
 
   async function loadRecorded() {
@@ -26,7 +26,7 @@ export function createSessionsView(state, inspect) {
         return;
       }
       const note = data.history?.elevated
-        ? `離席中の平均電力が過去${data.history.baselineDays}日の基準 ${watts(data.history.baseline)} Wより高くなっています。` : '';
+        ? `無操作中の平均電力が過去${data.history.baselineDays}日の基準 ${watts(data.history.baseline)} Wより高くなっています。` : '';
       status.textContent = [data.truncated ? '記録が多いため、直近の区間を集計しています。' : '操作ありは直近2分に入力があった状態です。', note].filter(Boolean).join(' ');
       const summaries = Object.entries(data.activity).map(([key, row]) => `<tr><th scope="row">${states[key]}</th>
         <td>${duration(row.seconds)}</td><td>${row.powerSeconds ? duration(row.powerSeconds) : '—'}</td>
@@ -46,8 +46,8 @@ export function createSessionsView(state, inspect) {
         <tbody>${summaries}</tbody></table></div>
         <details class="saved-comparison"><summary>前面アプリ・ゲーム</summary>${apps ? `<div class="table-wrap"><table><thead><tr><th>名前</th><th>分類</th><th>前面時間</th></tr></thead><tbody>${apps}</tbody></table></div>` : '<p>前面アプリの記録がありません。</p>'}</details>
         <details class="saved-comparison"><summary>タイムライン</summary><div class="table-wrap"><table><thead><tr><th>開始</th><th>状態</th><th>アプリ</th><th>時間</th><th>詳細</th></tr></thead><tbody>${spans}</tbody></table></div></details>
-        ${history ? `<details class="saved-comparison"><summary>日別の離席電力（直近30日）</summary><div class="table-wrap"><table><thead>
-          <tr><th>日付</th><th>離席時間</th><th>電力の記録</th><th>平均電力</th><th>推定料金</th></tr></thead><tbody>${history}</tbody></table></div></details>` : ''}`;
+        ${history ? `<details class="saved-comparison"><summary>日別の無操作時の電力（直近30日）</summary><div class="table-wrap"><table><thead>
+          <tr><th>日付</th><th>無操作時間</th><th>電力の記録</th><th>平均電力</th><th>推定料金</th></tr></thead><tbody>${history}</tbody></table></div></details>` : ''}`;
     } catch (error) {
       if (request === loading) status.textContent = error.name === 'AbortError' ? '更新すると再試行できます。' : error.message;
     }

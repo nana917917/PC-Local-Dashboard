@@ -8,7 +8,7 @@ const CALC_FIELDS = ['electricityRate', 'sensorFactor', 'wallCalibration', 'base
   'offPeakFrom', 'offPeakTo', 'offPeakRate'];
 const DISPLAY_FIELDS = ['defaultRange', 'displayUnit', 'updateIntervalSeconds', 'thresholdWatts', 'idleWatts'];
 const RECORDING_FIELDS = {
-  activityTracking: ['activity', '操作・離席'], networkTracking: ['latency', 'Ping'], wifiTracking: ['wifi', 'Wi-Fi'],
+  activityTracking: ['activity', '操作・無操作'], networkTracking: ['latency', 'Ping'], wifiTracking: ['wifi', 'Wi-Fi'],
   sensorTracking: ['sensors', 'センサー'], driveTracking: ['drives', '容量'], diskHealthTracking: ['diskHealth', 'ディスク'],
   inventoryTracking: ['inventory', 'PC構成'],
 };
