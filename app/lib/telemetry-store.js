@@ -38,6 +38,7 @@ function openTelemetry(file, write = false) {
 
 function observation(db, kind, stamp, payload) {
   db.prepare('INSERT OR REPLACE INTO readings VALUES (?, ?, ?)').run(kind, stamp, JSON.stringify(payload));
+  if (kind.startsWith('status:')) db.prepare('DELETE FROM readings WHERE kind=? AND stamp<>?').run(kind, stamp);
 }
 
 function latest(db, kind) {

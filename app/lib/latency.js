@@ -23,12 +23,18 @@ function summarizeLatency(samples) {
 }
 
 let pending = null;
+let pendingMonitor = null;
 function runLatencyCheck() {
   if (!pending) pending = collect().finally(() => { pending = null; });
   return pending;
 }
 
-async function collect() {
+function runLatencyMonitor() {
+  if (!pendingMonitor) pendingMonitor = collect(2).finally(() => { pendingMonitor = null; });
+  return pendingMonitor;
+}
+
+async function collect(count = 8) {
   const script = `
     $external = '1.1.1.1'
     $route = Find-NetRoute -RemoteIPAddress $external -ErrorAction SilentlyContinue |
@@ -38,7 +44,7 @@ async function collect() {
       if (!$destination) { return }
       $ping = [System.Net.NetworkInformation.Ping]::new()
       try {
-        foreach ($i in 1..8) {
+        foreach ($i in 1..${count}) {
           try {
             $response = $ping.Send($destination, 450)
             if ($response.Status -eq 'Success') { $response.RoundtripTime } else { $null }
@@ -55,4 +61,4 @@ async function collect() {
   return { available: true, router: summarizeLatency(raw.router), external: summarizeLatency(raw.external) };
 }
 
-module.exports = { runLatencyCheck, summarizeLatency };
+module.exports = { runLatencyCheck, runLatencyMonitor, summarizeLatency };

@@ -114,6 +114,11 @@ function recordingStatus(db) {
   };
 }
 
+function recordingAttempts(db) {
+  return Object.fromEntries(['latency', 'wifi', 'sensors', 'drives', 'diskHealth', 'inventory']
+    .map((kind) => [kind, latest(db, `status:${kind}`)]));
+}
+
 function usageHistory(db, current, now) {
   const days = readObservations(db, 'usageDaily', now - 30 * DAY, now + 1).filter((row) => row.activity);
   const prior = days.map((row) => row.activity.away).filter((row) => row.powerSeconds >= 900)
@@ -136,4 +141,4 @@ function archivePreviousDay(power, telemetry, now, config) {
   return { day: formatDateInput(+start), activity: report.activity, applications: report.applications, truncated: report.truncated };
 }
 
-module.exports = { usageReport, analysisObservations, driveHistory, recordingStatus, usageHistory, archivePreviousDay };
+module.exports = { usageReport, analysisObservations, driveHistory, recordingStatus, recordingAttempts, usageHistory, archivePreviousDay };

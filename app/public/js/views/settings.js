@@ -12,17 +12,28 @@ const RECORDING_FIELDS = {
   sensorTracking: ['sensors', 'センサー'], driveTracking: ['drives', '容量'], diskHealthTracking: ['diskHealth', 'ディスク'],
   inventoryTracking: ['inventory', 'PC構成'],
 };
+const INTERVAL_FIELDS = ['pingIntervalSeconds', 'sensorIntervalSeconds', 'wifiIntervalSeconds'];
+const INTERVAL_PRESETS = { light: [300, 180, 300], standard: [60, 60, 120], detail: [30, 30, 60] };
 
 export function createSettingsView(state, helpers) {
   let access = null;
   let logKind = 'normal';
+  byId('recordingPreset').addEventListener('change', () => {
+    const values = INTERVAL_PRESETS[byId('recordingPreset').value];
+    if (values) INTERVAL_FIELDS.forEach((key, index) => { byId(key).value = values[index]; });
+  });
+  for (const key of INTERVAL_FIELDS) byId(key).addEventListener('input', () => { byId('recordingPreset').value = 'custom'; });
   async function loadRecordingStatus() {
     const host = byId('recordingStatus');
     try {
-      const { recent } = await getJson('/api/recording-status');
-      const rows = Object.values(RECORDING_FIELDS).filter(([key]) => recent[key])
-        .map(([key, label]) => `${label} ${dateTime(recent[key], { short: true })}`);
-      host.textContent = rows.length ? `最終記録　${rows.join(' / ')}` : '追加記録はまだありません。';
+      const { recent, attempts = {} } = await getJson('/api/recording-status');
+      const rows = Object.entries(RECORDING_FIELDS).map(([flag, [key, label]]) => {
+        if (!byId(flag).checked) return `${label} 無効`;
+        const attempt = attempts[key];
+        if (attempt && !attempt.payload.ok) return `${label} 取得できません (${dateTime(attempt.stamp, { short: true })})`;
+        return `${label} ${recent[key] ? dateTime(recent[key], { short: true }) : '記録なし'}`;
+      });
+      host.textContent = rows.join(' / ');
     } catch (error) { if (error.name !== 'AbortError') host.textContent = error.message; }
   }
   byId('refreshRecordingStatus').addEventListener('click', loadRecordingStatus);
@@ -70,6 +81,9 @@ export function createSettingsView(state, helpers) {
 
   function fillForm(config) {
     for (const key of Object.keys(RECORDING_FIELDS)) byId(key).checked = config[key] === true;
+    for (const key of INTERVAL_FIELDS) byId(key).value = config[key];
+    byId('recordingPreset').value = Object.entries(INTERVAL_PRESETS).find(([, values]) =>
+      INTERVAL_FIELDS.every((key, index) => Number(config[key]) === values[index]))?.[0] || 'custom';
     for (const key of [...CALC_FIELDS, ...DISPLAY_FIELDS]) {
       if (byId(key)) byId(key).value = config[key] ?? '';
     }
@@ -167,6 +181,7 @@ export function createSettingsView(state, helpers) {
     }
     for (const key of DISPLAY_FIELDS) payload[key] = byId(key).value;
     for (const key of Object.keys(RECORDING_FIELDS)) payload[key] = byId(key).checked;
+    for (const key of INTERVAL_FIELDS) payload[key] = byId(key).value;
     payload.gameKeywords = byId('gameKeywords').value;
     payload.appCategoryMap = byId('appCategoryMap').value;
     payload.lanAccess = byId('lanAccess').checked;

@@ -57,6 +57,9 @@ const DEFAULT_CONFIG = Object.freeze({
   offPeakFrom: null,
   offPeakTo: null,
   offPeakRate: null,
+  pingIntervalSeconds: 60,
+  sensorIntervalSeconds: 60,
+  wifiIntervalSeconds: 120,
   ...Object.fromEntries(FLAGS.map((key) => [key, false])),
 });
 
@@ -153,6 +156,9 @@ function normalizeConfig(source = {}, includeProfiles = true) {
     offPeakFrom: scheduledRate ? offPeakFrom : null,
     offPeakTo: scheduledRate ? offPeakTo : null,
     offPeakRate: scheduledRate ? offPeakRate : null,
+    pingIntervalSeconds: integerInRange(source.pingIntervalSeconds, 60, 30, 3600),
+    sensorIntervalSeconds: integerInRange(source.sensorIntervalSeconds, 60, 30, 3600),
+    wifiIntervalSeconds: integerInRange(source.wifiIntervalSeconds, 120, 60, 3600),
     ...(includeProfiles ? Object.fromEntries(FLAGS.map((key) => [key, booleanValue(source[key], false)])) : {}),
     ...(includeProfiles ? { powerProfiles: normalizeProfiles(source.powerProfiles) } : {}),
   };

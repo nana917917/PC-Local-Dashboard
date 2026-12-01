@@ -27,7 +27,7 @@ const { profileAt, rateAt } = require('./lib/power-profiles');
 const { oneSecondStatistics, idleReference } = require('./lib/power-statistics');
 const { createJournal } = require('./lib/journal');
 const { FLAGS, DAY, telemetryPath, openTelemetry, latest } = require('./lib/telemetry-store');
-const { usageReport, analysisObservations, driveHistory, recordingStatus, usageHistory: recordedUsageHistory } = require('./lib/telemetry-analysis');
+const { usageReport, analysisObservations, driveHistory, recordingStatus, recordingAttempts, usageHistory: recordedUsageHistory } = require('./lib/telemetry-analysis');
 const { runLatencyCheck } = require('./lib/latency');
 const { buildCsv, buildJson, createDatabaseBackup, deleteRange, temporaryBackupPath } = require('./lib/export');
 const { DAY_MS, comparisonBounds, formatDateInput, granularityForSpan, localStartOfMonth, safeRange } = require('./lib/time');
@@ -50,7 +50,7 @@ const STORAGE_PORT = Number(process.env.PC_STORAGE_PORT || 17892);
 // Tailscale Serve は必ずこの読取専用口へ向ける。本体APIとは別のHTTPサーバーで、
 // loopback 経由でも権限を LAN として固定する。
 const READ_ONLY_PORT = Number(process.env.PC_POWER_READONLY_PORT || 17893);
-const APP_VERSION = '0.14.0-rc.3';
+const APP_VERSION = '0.14.0-rc.4';
 // 既定は「ブラウザーを閉じて約10分」。PC_POWER_IDLE_MSは動作確認用の上書き（通常は使わない）。
 const IDLE_EXIT_MS = Number(process.env.PC_POWER_IDLE_MS || 10 * 60 * 1000);
 
@@ -1279,7 +1279,7 @@ async function handleDashboardRequest(req, res, forcedKind = null) {
       return;
     }
     if (req.method === 'GET' && url.pathname === '/api/recording-status') {
-      jsonResponse(res, 200, { recent: withTelemetry(recordingStatus) });
+      jsonResponse(res, 200, withTelemetry((db) => ({ recent: recordingStatus(db), attempts: recordingAttempts(db) })));
       return;
     }
     if (req.method === 'POST' && url.pathname === '/api/recording/start') {

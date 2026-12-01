@@ -193,7 +193,7 @@ async function main() {
   await page.locator('[data-view="analysis"]').click();
   await page.locator('#analysisValues').waitFor();
   await page.locator('#analysisStateStrip button.away').click();
-  assert.match(await page.locator('#analysisActivity').textContent(), /離席/);
+  assert.match(await page.locator('#analysisActivity').textContent(), /無操作/);
   await page.locator('#inspectBackground').click();
   await page.waitForFunction(() => !document.getElementById('analysisBackground').textContent.includes('集計中'));
   const powerChart = page.locator('#analysisCharts canvas').first();

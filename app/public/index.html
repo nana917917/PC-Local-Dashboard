@@ -317,7 +317,7 @@
       </div>
       <p id="sessionNote" class="chart-note"></p>
       <details class="panel local-only" id="recordedUsage">
-        <summary>操作・離席の記録</summary>
+        <summary>操作・無操作の記録</summary>
         <div class="inline-action"><label>期間
           <select id="recordedUsageDays"><option value="1">今日</option><option value="7">直近7日</option></select></label>
           <button type="button" id="reloadRecordedUsage">更新</button>
@@ -410,7 +410,7 @@
           <label class="analysis-cursor">確認する時刻 <input id="analysisCursor" type="range" min="0" max="0" value="0"></label>
           <dl class="detail-list analysis-values" id="analysisValues"></dl>
           <div id="recordedContext" class="local-only">
-            <div id="analysisStateLegend" class="state-legend" hidden><span class="active">操作あり</span><span class="away">離席</span><span class="locked">ロック</span></div>
+            <div id="analysisStateLegend" class="state-legend" hidden><span class="active">操作あり</span><span class="away">無操作</span><span class="locked">ロック</span></div>
             <div id="analysisStateStrip" class="state-strip" aria-label="操作状態のタイムライン" hidden></div>
             <p id="analysisActivity"></p>
             <button id="inspectBackground" type="button" hidden>この区間のバックグラウンド処理</button>
@@ -556,14 +556,21 @@
       <section id="recordingSettings" class="settings-view">
         <p class="help">有効にした項目は画面を閉じても記録します。データはこのPCに保存されます。</p>
         <div class="recording-options">
-          <label><input id="activityTracking" type="checkbox"> 前面アプリ・操作・離席・ロック <small>5秒ごと。タイトルや入力内容は取得しません。</small></label>
-          <label><input id="networkTracking" type="checkbox"> 定期Ping <small>5分ごとにゲートウェイと1.1.1.1へ各最大8回。</small></label>
-          <label><input id="wifiTracking" type="checkbox"> Wi-Fi品質 <small>2分ごと。SSIDや接続先アドレスは保存しません。</small></label>
-          <label><input id="sensorTracking" type="checkbox"> 温度・クロック・ファン <small>2分ごと。対応センサーのみ。</small></label>
+          <label><input id="activityTracking" type="checkbox"> 前面アプリ・操作・無操作・ロック <small>5秒ごと。タイトルや入力内容は取得しません。</small></label>
+          <label><input id="networkTracking" type="checkbox"> 定期Ping <small>ゲートウェイと1.1.1.1へ各2回。</small></label>
+          <label><input id="wifiTracking" type="checkbox"> Wi-Fi品質 <small>SSIDや接続先アドレスは保存しません。</small></label>
+          <label><input id="sensorTracking" type="checkbox"> 温度・クロック・ファン <small>対応センサーのみ。</small></label>
           <label><input id="driveTracking" type="checkbox"> ドライブの空き容量 <small>1日1件。フォルダのスキャンは実行しません。</small></label>
           <label><input id="diskHealthTracking" type="checkbox"> 物理ディスクの健康情報 <small>6時間ごと。温度やSMARTはWindowsが返す項目のみ。</small></label>
           <label><input id="inventoryTracking" type="checkbox"> PC構成・ドライバー・電源プラン <small>6時間ごとに確認し、変化があったときに保存。</small></label>
         </div>
+        <p><label>記録間隔 <select id="recordingPreset"><option value="custom">個別設定</option><option value="light">省負荷</option><option value="standard">標準</option><option value="detail">詳細</option></select></label></p>
+        <div class="recording-options">
+          <label>Ping（秒） <input id="pingIntervalSeconds" type="number" min="30" max="3600" required></label>
+          <label>センサー（秒） <input id="sensorIntervalSeconds" type="number" min="30" max="3600" required></label>
+          <label>Wi-Fi（秒） <input id="wifiIntervalSeconds" type="number" min="60" max="3600" required></label>
+        </div>
+        <p class="help">詳細データは自動削除せず保存します。記録期間が長くなるとDB容量が増えます。</p>
         <div class="dialog-actions in-section"><button type="submit" class="button">保存</button>
           <button id="restartRecording" class="button secondary" type="button">記録を起動</button>
           <button id="refreshRecordingStatus" class="button secondary" type="button">状態を更新</button></div>

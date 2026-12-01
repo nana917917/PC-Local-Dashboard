@@ -16,12 +16,12 @@ function startTasks({ db, store, services = probes, now = Date.now, onDisabled =
   const recent = createActivityWriter(db);
   const tasks = [
     { flag: 'activityTracking', ms: 5000, run: input.sample, store: (stamp, value) => recent.observe(stamp, value) },
-    { flag: 'networkTracking', kind: 'latency', ms: 300000, run: async () => {
-      const value = await services.runLatencyCheck();
+    { flag: 'networkTracking', kind: 'latency', ms: 60000, interval: 'pingIntervalSeconds', run: async () => {
+      const value = await (services.runLatencyMonitor || services.runLatencyCheck)();
       return value.available ? { router: value.router, external: value.external } : null;
     } },
-    { flag: 'wifiTracking', kind: 'wifi', ms: 120000, run: services.wifiSnapshot },
-    { flag: 'sensorTracking', kind: 'sensors', ms: 120000, run: services.sensorSnapshot },
+    { flag: 'wifiTracking', kind: 'wifi', ms: 120000, interval: 'wifiIntervalSeconds', run: services.wifiSnapshot },
+    { flag: 'sensorTracking', kind: 'sensors', ms: 60000, interval: 'sensorIntervalSeconds', run: services.sensorSnapshot },
     { flag: 'driveTracking', kind: 'drives', ms: 3600000, daily: true, run: services.driveSnapshot },
     { flag: 'diskHealthTracking', kind: 'diskHealth', ms: 21600000, run: async () => {
       const rows = await services.readDriveReliability();
@@ -57,16 +57,18 @@ function startTasks({ db, store, services = probes, now = Date.now, onDisabled =
       const key = task.kind || task.flag;
       if (!config[task.flag] || busy.has(key) || (task.kind && slowBusy) || stamp < (due.get(key) || 0)) continue;
       const prior = last.get(task.kind);
-      due.set(key, stamp + task.ms);
+      const interval = task.interval && Number.isFinite(config[task.interval]) ? config[task.interval] * 1000 : task.ms;
+      due.set(key, stamp + interval);
       if (task.daily && prior && formatDateInput(prior.stamp) === day) continue;
-      if (task.kind && prior && stamp > prior.stamp && stamp - prior.stamp < task.ms) {
-        due.set(key, prior.stamp + task.ms);
+      if (task.kind && prior && stamp > prior.stamp && stamp - prior.stamp < interval) {
+        due.set(key, prior.stamp + interval);
         continue;
       }
       busy.add(key);
       if (task.kind) slowBusy = true;
       const job = Promise.resolve().then(task.run).then((payload) => {
         if (stopped || !store.load()[task.flag]) return;
+        if (task.kind && task.kind !== 'usageDaily') observation(db, `status:${key}`, now(), { ok: payload != null });
         if (task.store) { task.store(now(), payload); return; }
         if (payload == null) return;
         if (task.changesOnly && JSON.stringify(payload) === JSON.stringify(prior?.payload)) return;
@@ -74,6 +76,7 @@ function startTasks({ db, store, services = probes, now = Date.now, onDisabled =
         observation(db, task.kind, recordedAt, payload);
         last.set(task.kind, { stamp: recordedAt, payload });
       }).catch(() => {
+        if (task.kind && task.kind !== 'usageDaily' && !stopped) observation(db, `status:${key}`, now(), { ok: false });
         if (task.store && !stopped) task.store(now(), null);
       }).finally(() => {
         busy.delete(key);

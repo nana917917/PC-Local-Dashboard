@@ -3,7 +3,7 @@
 const { execFile, spawn } = require('node:child_process');
 const { createInterface } = require('node:readline');
 const { execFileText, driveStatus, gpuStatus, readDriveReliability } = require('./system');
-const { runLatencyCheck } = require('./latency');
+const { runLatencyCheck, runLatencyMonitor } = require('./latency');
 
 const INPUT_SCRIPT = String.raw`
 [Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false)
@@ -212,4 +212,4 @@ async function inventorySnapshot() {
   `);
 }
 
-module.exports = { createInputProbe, parseWifi, wifiSnapshot, sensorSnapshot, driveSnapshot, inventorySnapshot, runLatencyCheck, readDriveReliability };
+module.exports = { createInputProbe, parseWifi, wifiSnapshot, sensorSnapshot, driveSnapshot, inventorySnapshot, runLatencyCheck, runLatencyMonitor, readDriveReliability };

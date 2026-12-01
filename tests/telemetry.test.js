@@ -8,12 +8,27 @@ const { openTelemetry, createActivityWriter, readActivity, observation, readObse
 const { usageReport, analysisObservations, driveHistory, archivePreviousDay, usageHistory } = require('../app/lib/telemetry-analysis');
 const { parseWifi } = require('../app/lib/telemetry-probes');
 const { startTasks } = require('../app/telemetry');
+const { normalizeConfig } = require('../app/lib/config');
 
 const DAY = 86400000;
 const t0 = 1796200000000;
 const active = { state: 'active', app: 'fictional-editor.exe' };
 const away = { state: 'away', app: null };
 const locked = { state: 'locked', app: null };
+
+test('記録間隔は安全な範囲で保存し、最新の取得状態だけを保持する', () => {
+  const settings = normalizeConfig({ pingIntervalSeconds: 30, sensorIntervalSeconds: 15, wifiIntervalSeconds: 300 });
+  assert.equal(settings.pingIntervalSeconds, 30);
+  assert.equal(settings.sensorIntervalSeconds, 60);
+  assert.equal(settings.wifiIntervalSeconds, 300);
+  const db = openTelemetry(':memory:', true);
+  observation(db, 'status:latency', 100, { ok: false });
+  observation(db, 'status:latency', 200, { ok: true });
+  const rows = readObservations(db, 'status:latency', 0, 300);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].ok, true);
+  db.close();
+});
 
 test('操作・離席・ロックを結合し、休止・取得失敗・時計逆行で記録を補わない', () => {
   const db = openTelemetry(':memory:', true);
