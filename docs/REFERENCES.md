@@ -1,5 +1,11 @@
 # 参考にした情報源と、採用しなかった点
 
+## v0.14.0-rc.2
+
+- Windowsの画面幅に応じたナビゲーションと、Grafanaの分析画面内の期間指定を参考に、デスクトップは左ナビ、スマホは下ナビとした。分析の期間とカーソルは分析画面の中に配置した。 [Windows NavigationView](https://learn.microsoft.com/en-us/windows/apps/develop/ui/controls/navigationview) ・ [Grafanaの期間指定](https://grafana.com/docs/grafana/latest/visualizations/dashboards/use-dashboards/)
+- 物理ドライブの信頼性指標にはWindows標準のカウンターを使う。返る項目は接続方式とドライバーに依存するため、補完せず表示する。 [Get-StorageReliabilityCounter](https://learn.microsoft.com/en-us/powershell/module/storage/get-storagereliabilitycounter?view=windowsserver2025-ps)
+- 前面・離席の次工程では、対話セッションに限定される `GetLastInputInfo` とセッションのロック通知を別々に扱う。WattSealのプロセス記録・電力ベースの低負荷と混同せず、設定で許可したPCだけで取得する。 [GetLastInputInfoのセッション制約](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getlastinputinfo)
+
 ## v0.14.0-rc.1 の調査と今後の開発
 
 | 目的 | 調査結果と実装方針 |

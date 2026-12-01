@@ -1,7 +1,7 @@
 // 履歴・料金画面: 期間に連動したグラフ・比較・数値表・気づきをまとめる。
 
 import { bindInteractive, drawBarChart, drawHeatmap, drawLineChart, drawProfileChart } from '../chart.js';
-import { getJson } from '../api.js';
+import { getJson, postJson } from '../api.js';
 import {
   bucketLabel, dateTime, duration, energy, escapeHtml, granularityLabel, integer, money, percent, qualityClass, qualityLabel, signed, watts, yen,
 } from '../format.js';
@@ -9,7 +9,42 @@ import {
 const byId = (id) => document.getElementById(id);
 const TABLE_LIMIT = 200;
 
-export function createHistoryView(state) {
+function comparisonMarkup(data) {
+  const period = ({ activeSeconds, averageWatts, kwh, cost, coveragePercent, resolution }) => `<td>${activeSeconds ? duration(activeSeconds) : '—'}</td>
+    <td>${percent(coveragePercent)}${resolution !== 'second' ? '（時間平均を含む）' : ''}</td>
+    <td>${activeSeconds ? `${watts(averageWatts)} W` : '—'}</td><td>${activeSeconds ? energy(kwh) : '—'}</td><td>${activeSeconds ? `約${money(cost)}円` : '—'}</td>`;
+  const difference = data.comparable && data.sameLength
+    ? `B − A　平均電力 ${signed(data.after.averageWatts - data.before.averageWatts, 1, ' W')}、料金 ${signed(data.after.cost - data.before.cost, 1, '円')}`
+    : [data.reason, data.sameLength ? null : '期間の長さが異なります。'].filter(Boolean).join(' ');
+  return `<div class="table-wrap"><table><thead><tr><th>期間</th><th>記録時間</th><th>記録率</th><th>平均電力</th><th>電力量</th><th>推定料金</th></tr></thead>
+    <tbody><tr><th scope="row">A</th>${period(data.before)}</tr><tr><th scope="row">B</th>${period(data.after)}</tr></tbody></table></div><p>${escapeHtml(difference)}</p>`;
+}
+
+export function createHistoryView(state, inspectPowerEvent) {
+  byId('eventList').addEventListener('click', (event) => {
+    const button = event.target.closest('[data-inspect-start]');
+    if (button) inspectPowerEvent(Number(button.dataset.inspectStart), Number(button.dataset.inspectEnd));
+  });
+  const stats = byId('sampleStatsButton');
+  const sampleResult = byId('sampleStatsResult');
+  stats.addEventListener('click', async () => {
+    const history = state.history;
+    if (!history) return;
+    const params = { range: state.range, from: state.customFrom, to: state.customTo };
+    stats.disabled = true;
+    sampleResult.textContent = '集計中…';
+    try {
+      const data = await getJson('/api/power-statistics', params);
+      if (state.history !== history) return;
+      sampleResult.textContent = data.samples
+        ? `1秒値 ${integer(data.samples)}件 · 中央値 ${watts(data.medianWatts)} W · P95 ${watts(data.p95Watts)} W`
+        : '対象期間に1秒記録がありません。';
+    } catch (error) {
+      if (state.history === history) sampleResult.textContent = error.name === 'AbortError' ? '' : error.message;
+    } finally {
+      stats.disabled = false;
+    }
+  });
   byId('historyCopy').addEventListener('click', async () => {
     const note = byId('historySelection');
     if (!state.historyModel) { note.textContent = 'コピーできるグラフがありません。'; return; }
@@ -47,17 +82,52 @@ export function createHistoryView(state) {
     try {
       const data = await getJson('/api/energy-comparison', Object.fromEntries(new FormData(experiment)));
       if (current !== comparisonRequest) return;
-      const period = ({ activeSeconds, averageWatts, kwh, cost, coveragePercent, resolution }) => `<td>${activeSeconds ? duration(activeSeconds) : '—'}</td>
-        <td>${percent(coveragePercent)}${resolution !== 'second' ? '（時間平均を含む）' : ''}</td>
-        <td>${activeSeconds ? `${watts(averageWatts)} W` : '—'}</td><td>${activeSeconds ? energy(kwh) : '—'}</td><td>${activeSeconds ? `約${money(cost)}円` : '—'}</td>`;
-      const difference = data.comparable && data.sameLength
-        ? `B − A　平均電力 ${signed(data.after.averageWatts - data.before.averageWatts, 1, ' W')}、料金 ${signed(data.after.cost - data.before.cost, 1, '円')}`
-        : [data.reason, data.sameLength ? null : '期間の長さが異なるため、それぞれの合計を表示しています。'].filter(Boolean).join(' ');
-      host.innerHTML = `<div class="table-wrap"><table><thead><tr><th>期間</th><th>記録時間</th><th>記録率</th><th>平均電力</th><th>電力量</th><th>推定料金</th></tr></thead>
-        <tbody><tr><th scope="row">A</th>${period(data.before)}</tr><tr><th scope="row">B</th>${period(data.after)}</tr></tbody></table></div><p>${escapeHtml(difference)}</p>`;
+      host.innerHTML = comparisonMarkup(data);
     } catch (error) {
       if (current === comparisonRequest) host.textContent = error.name === 'AbortError' ? '比較ボタンで再開できます。' : error.message;
     }
+  });
+  const saved = byId('savedExperiments');
+  const savedRows = byId('savedExperimentRows');
+  async function loadSaved() {
+    try {
+      const { experiments } = await getJson('/api/experiments');
+      savedRows.innerHTML = experiments.map(({ id, stamp, note, periods, result, profiles }) => `<details class="saved-comparison">
+        <summary>${escapeHtml(note)} · ${dateTime(stamp, { short: true })}</summary>
+        <p>A ${escapeHtml(periods.beforeFrom)} 〜 ${escapeHtml(periods.beforeTo)}<br>B ${escapeHtml(periods.afterFrom)} 〜 ${escapeHtml(periods.afterTo)}</p>
+        ${comparisonMarkup(result)}
+        <ul>${profiles.map((p) => `<li>${p.effectiveAt ? dateTime(p.effectiveAt) : '初期条件'} · ${money(p.electricityRate)}円/kWh · センサー倍率 ${p.sensorFactor} · 校正 ${p.wallCalibration} · 固定 ${p.baseWatts + p.monitorWatts} W
+          ${p.offPeakRate != null ? ` · ${p.offPeakFrom}時〜${p.offPeakTo}時 ${money(p.offPeakRate)}円/kWh` : ''}</li>`).join('')}</ul>
+        <button type="button" data-remove-experiment="${id}">このメモを削除</button></details>`).join('') || '<p>保存した比較はありません。</p>';
+    } catch (error) {
+      if (error.name !== 'AbortError') savedRows.textContent = error.message;
+    }
+  }
+  saved.addEventListener('toggle', () => { if (saved.open) loadSaved(); });
+  savedRows.addEventListener('click', async (event) => {
+    const button = event.target.closest('[data-remove-experiment]');
+    if (!button || !confirm('この比較メモを削除しますか？')) return;
+    try {
+      await postJson('/api/experiments/remove', { id: Number(button.dataset.removeExperiment) });
+      await loadSaved();
+    } catch (error) { byId('experimentSaveStatus').textContent = error.message; }
+  });
+  const save = byId('experimentSave');
+  save.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (!experiment.reportValidity()) return;
+    const status = byId('experimentSaveStatus');
+    const button = save.querySelector('button');
+    button.disabled = true;
+    try {
+      const savedItem = await postJson('/api/experiments', { periods: Object.fromEntries(new FormData(experiment)), note: new FormData(save).get('note') });
+      byId('experimentResult').innerHTML = comparisonMarkup(savedItem.result);
+      status.textContent = '比較とメモを保存しました。';
+      save.reset();
+      if (saved.open) await loadSaved();
+      else saved.open = true;
+    } catch (error) { status.textContent = error.message; }
+    finally { button.disabled = false; }
   });
   for (const [id, factor] of [['historyZoomIn', .5], ['historyZoomOut', 2], ['historyZoomReset', 0]]) {
     byId(id).addEventListener('click', () => {
@@ -93,6 +163,8 @@ export function createHistoryView(state) {
 
   async function load() {
     const token = state.loadToken;
+    sampleResult.textContent = '';
+    byId('granularityNote').textContent = '集計中…';
     if (!state.history) {
       byId('historyRows').innerHTML = '<tr><td colspan="8" class="muted">読み込み中…</td></tr>';
       byId('comparisonBody').innerHTML = '<p class="muted">読み込み中…</p>';
@@ -116,7 +188,9 @@ export function createHistoryView(state) {
   }
 
   function showError(error) {
-    if (state.history || error.name === 'AbortError') return;
+    if (error.name === 'AbortError') return;
+    byId('granularityNote').textContent = '期間の読み込みに失敗しました。';
+    if (state.history) return;
     byId('historyRows').innerHTML = '<tr><td colspan="8">電力履歴を取得できませんでした。</td></tr>';
     byId('historyChartEmpty').textContent = '電力履歴を取得できませんでした。';
     byId('comparisonBody').textContent = '比較に必要な記録を取得できませんでした。';
@@ -348,7 +422,9 @@ export function createHistoryView(state) {
       const time = data.granularity === 'day' || data.granularity === 'month'
         ? bucketLabel(event.timestamp, data.granularity)
         : dateTime(event.timestamp, { short: true });
-      return `<div class="list-item"><strong>${time}</strong><span>最大 ${watts(event.maxWatts)}W・平均 ${watts(event.averageWatts)}W</span></div>`;
+      const canOpen = event.end > event.timestamp && event.end - event.timestamp <= 86400000;
+      return `<div class="list-item"><strong>${time}</strong><span>最大 ${watts(event.maxWatts)} W・平均 ${watts(event.averageWatts)} W</span>
+        ${canOpen ? `<button type="button" data-inspect-start="${event.timestamp}" data-inspect-end="${event.end}">分析で開く</button>` : ''}</div>`;
     }).join('') : '<p class="muted">この期間に目立った急上昇はありません。</p>';
 
     const idle = data.idle || [];

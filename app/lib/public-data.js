@@ -10,6 +10,8 @@ const ROOT_KEYS = {
   '/api/sessions': ['generatedAt', 'days', 'sessions', 'note', 'resolutionNote', 'categoryDefinitions', 'estimatedNotice'],
   '/api/activity': ['generatedAt', 'days', 'idleThresholdWatts', 'summary', 'today', 'month', 'idleRuns', 'timeline', 'applications', 'games', 'note', 'truncated', 'privacyHidden'],
   '/api/energy-comparison': ['before', 'after', 'comparable', 'reason', 'sameLength'],
+  '/api/power-statistics': ['samples', 'medianWatts', 'p95Watts', 'p10Watts'],
+  '/api/idle-reference': ['start', 'end', 'samples', 'referenceWatts', 'suggestedWatts'],
   '/api/breakdown': ['generatedAt', 'range', 'label', 'bounds', 'components', 'componentNote', 'categories', 'categoryDefinitions', 'applications', 'applicationNote', 'estimatedNotice'],
   '/api/storage-status': ['running', 'lastScanAt', 'lastScanBytes', 'scanState', 'scanning', 'scannedFiles', 'scannedFolders', 'scannedBytes', 'elapsedSeconds', 'skipped', 'deltaBytes', 'categories', 'drives', 'currentDriveStatus'],
   '/api/data-status': ['version', 'databaseBytes', 'startedAt', 'latestAt', 'samples', 'recordedDays', 'storageCacheBytes', 'storageCacheUpdatedAt'],
@@ -51,7 +53,7 @@ function publicData(route, payload, config = {}) {
   } else if (route === '/api/analysis') {
     safe = {
       ...pick(payload, ['start', 'end', 'stepMs']),
-      points: (payload.points || []).map((point) => pick(point, ['timestamp', 'watts', 'peakWatts', 'cpu', 'gpu', 'ram', 'receive', 'send', 'read', 'write'])),
+      points: (payload.points || []).map((point) => pick(point, ['timestamp', 'watts', 'peakWatts', 'cpu', 'gpu', 'ram', 'cpuWatts', 'gpuWatts', 'receive', 'send', 'read', 'write'])),
     };
   } else {
     safe = pick(payload, ROOT_KEYS[route] || []);

@@ -14,7 +14,6 @@
   <main class="shell">
     <header class="topbar">
       <div class="topbar-title">
-        <p class="eyebrow">PC LOCAL DASHBOARD</p>
         <h1>PC電力ダッシュボード</h1>
         <p id="statusText" class="status">ローカルデータを読み込んでいます</p>
       </div>
@@ -59,18 +58,16 @@
       <button data-view="history">電力・料金</button>
       <button data-view="sessions">使用状況</button>
       <button data-view="system">PC状態</button>
-      <button data-view="storage"><span class="desktop-label">ストレージ</span><span class="mobile-label">その他</span></button>
+      <button data-view="analysis">分析</button>
+      <button data-view="storage"><span class="desktop-label">ストレージ</span><span class="mobile-label">容量</span></button>
     </nav>
 
     <!-- ============================ 概要 ============================ -->
     <section id="homeView" class="view active">
       <div class="view-intro">
         <div>
-          <p class="eyebrow">現在のPC</p>
           <h2 id="homeHeading">接続しています</h2>
-          <p id="homeSubheading" class="muted">現在の状態と、選択した期間の料金を表示します。</p>
         </div>
-        <span id="homeRangeLabel" class="chip muted">今日</span>
       </div>
 
       <section class="hero-grid">
@@ -104,15 +101,10 @@
         <div><span>CPU</span><strong id="homeCpu">計測中…</strong></div>
         <div><span>GPU</span><strong id="homeGpu">未取得</strong></div>
         <div><span>メモリ</span><strong id="homeMemory">--</strong></div>
-        <small id="homeSensorsUpdated">PC状態の取得待ち</small>
       </section>
 
       <details class="panel home-analysis">
         <summary>今日の内訳と比較</summary>
-        <div class="panel-heading">
-          <div><h2>使用状況</h2></div>
-          <span class="muted">詳細は「履歴・料金」タブへ</span>
-        </div>
         <div class="insight-grid">
           <article><span>いまの状態</span><strong id="stateLabel">--</strong><small id="stateDetail">判定中</small></article>
           <article><span>前日・同期間との比較</span><strong id="comparisonValue">--</strong><small id="comparisonDetail">比較データ待ち</small></article>
@@ -124,7 +116,7 @@
 
       <section class="panel" id="homeTrend">
         <div class="panel-heading">
-          <div><p class="eyebrow">POWER TREND</p><h2>直近の電力</h2></div>
+          <h2>直近の電力</h2>
           <div class="segmented" id="liveMinutes">
             <button data-minutes="5">5分</button><button data-minutes="15" class="active">15分</button><button data-minutes="30">30分</button><button data-minutes="60">1時間</button><button data-minutes="180">3時間</button>
           </div>
@@ -159,9 +151,7 @@
     <section id="historyView" class="view">
       <div class="view-intro">
         <div>
-          <p class="eyebrow">HISTORY</p>
-          <h2>履歴と料金の分析</h2>
-          <p class="muted">期間を変えると、グラフの粒度・比較対象・表がすべて連動します。</p>
+          <h2>電力・料金</h2>
         </div>
         <div class="export-actions">
           <button id="exportCsv" class="button secondary" type="button">CSV</button>
@@ -171,7 +161,7 @@
 
       <section class="panel chart-panel">
         <div class="panel-heading">
-          <div><p class="eyebrow">POWER TREND</p><h2 id="historyChartTitle">--</h2></div>
+          <h2 id="historyChartTitle">電力履歴</h2>
           <div class="segmented" id="historyMetrics">
             <button data-metric="watts" class="active">電力(W)</button>
             <button data-metric="kwh">電力量</button>
@@ -194,6 +184,7 @@
         <p id="historyChartNote" class="chart-note"></p>
         <div class="chart-controls"><button id="historyZoomIn" type="button">拡大</button><button id="historyZoomOut" type="button">縮小</button><button id="historyZoomReset" type="button">全体</button><button id="historyCopy" type="button">画像をコピー</button><span id="historySelection" role="status">グラフをタップして詳細を確認</span></div>
         <p id="historyBrief" class="chart-summary"></p>
+        <div class="inline-action"><button id="sampleStatsButton" type="button">1秒値の統計</button><span id="sampleStatsResult" class="muted" role="status"></span></div>
         <div class="kpi-grid">
           <article><span>合計（推定）</span><strong id="kpiCost">--</strong><small id="kpiKwh">--</small></article>
           <article><span>平均 / 最大 / 最小</span><strong id="kpiWatts">--</strong><small id="kpiWattsDetail">--</small></article>
@@ -205,7 +196,7 @@
       </section>
 
       <section class="panel">
-        <div class="panel-heading"><div><p class="eyebrow">COMPARE</p><h2>期間の比較</h2></div><span id="comparisonStatus" class="chip muted">--</span></div>
+        <div class="panel-heading"><h2>期間比較</h2><span id="comparisonStatus" class="muted">--</span></div>
         <div id="comparisonBody" class="compare-body">
           <p class="muted">比較する期間を選ぶと、ここに増減が表示されます。</p>
         </div>
@@ -220,8 +211,16 @@
           <label>B 終了日 <input type="date" name="afterTo" required></label>
           <button type="submit" class="button secondary">比較</button>
         </form>
-        <p class="chart-note">設定変更前後など、2つの期間を現在の単価・補正値で集計します。終了日も集計に含みます。</p>
+        <p class="chart-note">終了日を含みます。各記録に当時の単価・補正を適用します。</p>
         <div id="experimentResult" aria-live="polite"></div>
+        <section class="local-only compare-journal">
+          <form id="experimentSave" class="analysis-controls">
+            <label>設定変更のメモ <input name="note" maxlength="500" type="text" required placeholder="例　GPUの電力制限を変更"></label>
+            <button class="button secondary" type="submit">比較とメモを保存</button>
+          </form>
+          <p id="experimentSaveStatus" role="status"></p>
+          <details id="savedExperiments"><summary>保存した比較</summary><div id="savedExperimentRows"></div></details>
+        </section>
       </details>
       <details class="panel">
         <summary>節電効果を試算</summary>
@@ -321,6 +320,7 @@
         <div class="panel-heading"><h2>低負荷と使用時間</h2><span class="muted">電力からの推定・入力操作は未記録</span></div>
         <div id="activitySummary" class="activity-summary"></div>
         <p id="idleSavings" class="chart-note"></p>
+        <div class="inline-action"><button id="idleReferenceButton" type="button">低負荷の基準を調べる</button><span id="idleReferenceResult" class="muted" role="status"></span></div>
       </section>
       <section class="panel">
         <div class="panel-heading"><h2>ゲーム履歴</h2></div>
@@ -360,9 +360,37 @@
         <div class="panel-heading"><h2>現在の状態</h2><span id="systemUpdated" class="muted">--</span></div>
         <div id="systemItems" class="sensor-groups"></div>
       </section>
-      <details class="panel" id="analysisPanel">
-        <summary>時系列分析</summary>
+      <details class="panel local-diagnostics">
+        <summary>通信品質を診断</summary>
+        <p class="chart-note">既定経路のゲートウェイと外部の1.1.1.1へ各最大8回のPingを送ります。</p>
+        <label><input id="recordLatency" type="checkbox"> 測定結果をこのPCに保存</label>
+        <div class="inline-action"><button id="diagnoseNetwork" class="button secondary" type="button">Pingを測定</button><button id="showLatencyHistory" type="button">測定履歴</button></div>
+        <div id="networkDiagnosticResult" aria-live="polite"></div>
+      </details>
+      <section class="panel chart-panel">
+        <div class="panel-heading"><h2>CPU・GPU・メモリ使用率</h2><span id="usageAvailability" class="muted"></span></div>
+        <div class="chart-wrap">
+          <canvas id="systemChart" height="260" role="img" aria-label="CPU・GPU・メモリ使用率の推移"></canvas>
+          <p id="systemChartEmpty" class="empty hidden">使用率の履歴がありません。</p>
+        </div>
+      </section>
+      <section class="two-column">
+        <article class="panel">
+          <div class="panel-heading"><h2>ドライブの空き容量</h2><span id="driveHealth" class="muted">--</span></div>
+          <div id="driveList" class="bar-list"></div>
+        </article>
+        <article class="panel">
+          <div class="panel-heading"><h2>構成と記録状態</h2></div>
+          <dl class="detail-list" id="hardwareList"></dl>
+        </article>
+      </section>
+    </section>
+
+    <section id="analysisView" class="view">
+      <div class="view-intro"><h2>時系列分析</h2></div>
+      <section class="panel" id="analysisPanel">
         <form id="analysisForm" class="analysis-controls">
+          <div class="segmented"><button type="button" data-analysis-minutes="15">15分</button><button type="button" data-analysis-minutes="180" class="active">3時間</button><button type="button" data-analysis-minutes="1440">24時間</button></div>
           <label>開始 <input type="datetime-local" id="analysisStart" required></label>
           <label>終了 <input type="datetime-local" id="analysisEnd" required></label>
           <button class="button secondary" type="submit">表示</button>
@@ -375,29 +403,6 @@
           <div id="analysisCharts"></div>
           <div id="analysisEvents"></div>
         </div>
-      </details>
-      <details class="panel local-diagnostics">
-        <summary>通信品質を診断</summary>
-        <p class="chart-note">次のボタンを押すと、既定経路のゲートウェイと外部の1.1.1.1へ最大各8回のPingを送ります。</p>
-        <button id="diagnoseNetwork" class="button secondary" type="button">Pingを測定</button>
-        <div id="networkDiagnosticResult" aria-live="polite"></div>
-      </details>
-      <section class="panel chart-panel">
-        <div class="panel-heading"><div><p class="eyebrow">UTILIZATION</p><h2>CPU・GPU・メモリ使用率</h2></div><span id="usageAvailability" class="muted">%</span></div>
-        <div class="chart-wrap">
-          <canvas id="systemChart" height="260" role="img" aria-label="CPU・GPU・メモリ使用率の推移"></canvas>
-          <p id="systemChartEmpty" class="empty hidden">使用率の履歴がWattSeal DBにないため、現在値のみ表示しています。</p>
-        </div>
-      </section>
-      <section class="two-column">
-        <article class="panel">
-          <div class="panel-heading"><h2>ドライブの空き容量</h2><span id="driveHealth" class="muted">--</span></div>
-          <div id="driveList" class="bar-list"></div>
-        </article>
-        <article class="panel">
-          <div class="panel-heading"><div><p class="eyebrow">PC情報</p><h2>構成と記録状態</h2></div></div>
-          <dl class="detail-list" id="hardwareList"></dl>
-        </article>
       </section>
     </section>
 
@@ -414,6 +419,20 @@
         <div class="panel-heading"><h2>現在の空き容量</h2></div>
         <div id="storageCurrentDrives" class="bar-list">読み込み中…</div>
       </section>
+      <details class="panel local-only" id="storageTrend">
+        <summary>空き容量の推移</summary>
+        <p class="chart-note">パーティションが確認できるドライブを日ごとに保存します。</p>
+        <button id="recordStorage" type="button">今日の容量を記録</button>
+        <label>ドライブ <select id="storageTrendDrive"></select></label>
+        <div class="chart-wrap storage-history-chart"><canvas id="storageTrendChart" height="160" role="img" aria-label="ドライブ空き容量の履歴"></canvas></div>
+        <p id="storageTrendStatus" class="muted" role="status"></p>
+      </details>
+      <details class="panel local-only">
+        <summary>物理ディスクの温度・状態</summary>
+        <p class="chart-note">Windowsが公開する温度・消耗度・訂正不能エラーを確認します。</p>
+        <button id="driveReliabilityButton" type="button">ドライブ情報を取得</button>
+        <div id="driveReliabilityResult" role="status"></div>
+      </details>
       <section class="panel storage-status">
         <div class="panel-heading"><h2>保存済みスキャン</h2></div>
         <div class="insight-grid">
@@ -460,9 +479,24 @@
         <label>マザーボード・ファン等 <span><input id="baseWatts" type="number" min="0" max="300" step="1" required> W</span></label>
         <label>モニター追加 <span><input id="monitorWatts" type="number" min="0" max="500" step="1" required> W</span></label>
         <label>月間料金の目安 <span><input id="monthlyBudget" type="number" min="0" max="100000" step="10" required> 円</span></label>
+        <details class="settings-detail">
+          <summary>時間帯別単価・変更履歴</summary>
+          <label>別単価の開始時刻 <span><input id="offPeakFrom" type="number" min="0" max="23" step="1"> 時</span></label>
+          <label>別単価の終了時刻 <span><input id="offPeakTo" type="number" min="0" max="23" step="1"> 時</span></label>
+          <label>時間帯の単価 <span><input id="offPeakRate" type="number" min="0" max="200" step="0.01"> 円/kWh</span></label>
+          <p class="help">空欄なら共通単価。変更は次の正時から適用します。</p>
+          <div id="powerProfileHistory"></div>
+        </details>
+        <details class="settings-detail">
+          <summary>実測Wで校正係数を計算</summary>
+          <label>同じ時間のWattSeal平均 <span><input id="calibrationSensor" type="number" min="0.1" step="0.1"> W</span></label>
+          <label>コンセントで測った平均 <span><input id="calibrationWall" type="number" min="0.1" step="0.1"> W</span></label>
+          <button id="calculateCalibration" type="button">係数を入力欄に反映</button>
+          <p id="calibrationStatus" class="help" role="status"></p>
+        </details>
         <div class="dialog-actions in-section">
           <button id="resetSettings" class="button secondary" type="button">初期値へ戻す</button>
-          <button class="button" type="submit">保存して再計算</button>
+          <button class="button" type="submit">保存</button>
         </div>
         <p class="help">
           校正係数は、壁コンセントの実測値とWattSealの値を比べて補正したいときに使います（1.00のままで補正なし）。

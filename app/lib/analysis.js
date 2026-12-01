@@ -5,8 +5,8 @@ const { adjustedWattsExpression } = require('./aggregate');
 const { execFileText } = require('./system');
 
 const METRICS = {
-  cpu_data: { cpu: 'usage_percent' },
-  gpu_data: { gpu: 'usage_percent' },
+  cpu_data: { cpu: 'usage_percent', cpuWatts: 'total_power_watts' },
+  gpu_data: { gpu: 'usage_percent', gpuWatts: 'total_power_watts' },
   ram_data: { ram: 'usage_percent' },
   network_data: { receive: 'download_speed_mb_s', send: 'upload_speed_mb_s' },
   disk_data: { read: 'read_usage_mb_s', write: 'write_usage_mb_s' },
@@ -17,7 +17,7 @@ function readAnalysis(db, start, end, stepMs, config) {
   const watts = wattsExpression(db, 'total_data');
   if (!watts) return { start, end, stepMs, points: [] };
   const seconds = periodSecondsExpression(db);
-  const adjusted = adjustedWattsExpression(watts, config);
+  const adjusted = adjustedWattsExpression(watts, config, { start, end });
   const bucket = 'CAST(t.timestamp / ? AS INTEGER) * ?';
   const filter = `WHERE t.timestamp >= ? AND t.timestamp < ? AND NOT (${aggregatedExpression(db)})`;
   const totalJoin = 'timestamp t JOIN total_data d ON d.timestamp_id = t.id';

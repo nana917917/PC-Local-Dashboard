@@ -63,7 +63,9 @@ function buildCsv({ buckets, granularity, label, config }) {
   const footer = [
     '# 推定値',
     `# 電流値ではなくWattSealの内部センサー記録（推定）`,
-    `# 単価 ${config.electricityRate}円/kWh・センサー倍率 ${config.sensorFactor}・校正 ${config.wallCalibration}・固定 ${config.baseWatts + config.monitorWatts}W`,
+    config.powerProfiles?.length
+      ? '# 記録時点の単価・校正条件を適用（各条件の履歴は設定またはJSON出力）'
+      : `# 単価 ${config.electricityRate}円/kWh・センサー倍率 ${config.sensorFactor}・校正 ${config.wallCalibration}・固定 ${config.baseWatts + config.monitorWatts}W`,
     `# 出力日時 ${new Date().toLocaleString('ja-JP')}`,
   ];
   return '\uFEFF' + [...lines.map((line) => line.map(csvEscape).join(',')), '', ...footer.map((line) => csvEscape(line))].join('\r\n');

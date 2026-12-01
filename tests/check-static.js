@@ -180,7 +180,7 @@ for (const full of walk(root, (name) => name.endsWith('.ps1'))) {
 
 // ---------------------------------------------------------------- 機密ファイル
 
-const forbidden = ['WattSeal.exe', 'power_monitoring.db', 'setup-log.txt'];
+const forbidden = ['WattSeal.exe', 'power_monitoring.db', 'insights.db', 'setup-log.txt'];
 for (const name of forbidden) {
   if (fs.existsSync(path.join(appDir, name))) fail(`配布物に含めてはいけないファイルがあります: app/${name}`);
 }

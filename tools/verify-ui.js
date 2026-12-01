@@ -11,11 +11,22 @@ const { createFixture, insertSample } = require('../tests/fixtures');
 const { formatDateInput } = require('../app/lib/time');
 const { chromium } = require('playwright');
 const root = path.resolve(__dirname, '..');
+const baseline = process.argv.includes('--baseline');
+const sourceRoot = baseline ? path.join(root, '_scratch', 'baseline-rc1') : root;
+const collectorPids = String(process.env.VERIFY_COLLECTOR_PIDS || '').split(',').map(Number);
 const dir = path.join(root, '_scratch', `verification-${Date.now()}`);
 fs.mkdirSync(dir, { recursive: true });
 const fixture = createFixture(path.join(dir, 'data'), 'today');
 const db = new DatabaseSync(fixture.dbPath);
-insertSample(db, { ts: Date.now() - 1000, watts: 230, periodSeconds: 1, apps: [{ name: 'valorant.exe', watts: 80 }] }); db.close();
+const first = Date.now();
+for (let minute = 10; minute >= 1; minute--) {
+  insertSample(db, { ts: first - minute * 60000, watts: 85 + (minute % 3) * 20, periodSeconds: 1,
+    usage: { cpu_data: minute * 3, gpu_data: minute * 6, ram_data: 35 + minute },
+    apps: [{ name: 'terraria.exe', watts: 45 }, { name: 'steamwebhelper.exe', watts: 2 }] });
+}
+db.exec(`UPDATE network_data SET download_speed_mb_s=(id % 13) * 0.27,upload_speed_mb_s=(id % 7) * 0.1;
+  UPDATE disk_data SET read_usage_mb_s=(id % 19) * 0.3,write_usage_mb_s=(id % 12) * 0.23`);
+db.close();
 const port = Number(process.env.VERIFY_PORT || 18911);
 const reader = port + 2;
 const storagePort = port + 1;
@@ -24,11 +35,11 @@ let browser;
 const fixtureCollector = new DatabaseSync(fixture.dbPath);
 fixtureCollector.exec('PRAGMA journal_mode=WAL');
 const fixtureTimer = setInterval(() => insertSample(fixtureCollector, { ts: Date.now(), watts: 210, periodSeconds: 2, apps: [{ name: 'valorant.exe', watts: 60 }] }), 2000);
-const report = { checks: [], errors: [], performance: [] };
+const report = { checks: [], errors: [], performance: [], response: [] };
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const start = (script, env) => {
   const log = fs.openSync(path.join(dir, `${path.basename(path.dirname(script))}-server.log`), 'a');
-  const child = spawn(process.execPath, [script], { cwd: root, env: { ...process.env, PC_POWER_NO_BROWSER: '1', ...env }, stdio: ['ignore', log, log] });
+  const child = spawn(process.execPath, [path.join(sourceRoot, script)], { cwd: sourceRoot, env: { ...process.env, PC_POWER_NO_BROWSER: '1', ...env }, stdio: ['ignore', log, log] });
   fs.closeSync(log); children.push(child); return child;
 };
 async function waitPort(number) {
@@ -39,14 +50,32 @@ async function waitPort(number) {
   throw new Error(`server start failed: ${number}`);
 }
 function sample(pid) {
-  const text = execFileSync('powershell.exe', ['-NoProfile', '-Command', `$dashboardProcess=Get-Process -Id ${pid}; [pscustomobject]@{cpuMs=$dashboardProcess.TotalProcessorTime.TotalMilliseconds; memory=$dashboardProcess.WorkingSet64} | ConvertTo-Json -Compress`], { encoding: 'utf8' });
+  const selected = [pid, ...collectorPids].filter((id) => Number.isSafeInteger(id) && id > 0);
+  const filter = selected.map((id) => `ProcessId=${id}`).join(' OR ');
+  const command = `$rows=@(Get-CimInstance Win32_Process -Filter '${filter}' | ForEach-Object {
+    [pscustomobject]@{pid=$_.ProcessId; cpuMs=([double]$_.KernelModeTime+[double]$_.UserModeTime)/10000;
+      memory=[double]$_.WorkingSetSize; read=[double]$_.ReadTransferCount; write=[double]$_.WriteTransferCount}
+  }); ConvertTo-Json -InputObject $rows -Compress`;
+  const text = execFileSync('powershell.exe', ['-NoProfile', '-Command', command], { encoding: 'utf8' });
   return JSON.parse(text);
 }
 async function measure(label, pid) {
   if (process.argv.includes('--quick')) return;
-  const before = sample(pid); const started = Date.now(); await pause(5000); const after = sample(pid);
-  const percent = (after.cpuMs - before.cpuMs) / (Date.now() - started) * 100;
-  report.performance.push({ label, cpuPercentOneCore: +percent.toFixed(2), cpuPercentMachine: +(percent / os.cpus().length).toFixed(2), memoryMb: +(after.memory / 1048576).toFixed(1) });
+  const size = () => [fixture.dbPath, `${fixture.dbPath}-wal`, `${fixture.dbPath}-shm`].reduce((total, file) => total + (fs.statSync(file, { throwIfNoEntry: false })?.size || 0), 0);
+  const started = Date.now();
+  const before = sample(pid);
+  const initialBytes = size();
+  await pause(10000);
+  const after = sample(pid);
+  const elapsed = Date.now() - started;
+  const rows = after.flatMap((current) => {
+    const prior = before.find((row) => row.pid === current.pid);
+    if (!prior) return [];
+    return [{ process: current.pid === pid ? 'dashboard' : 'installed WattSeal process tree',
+      cpuPercentOneCore: +((current.cpuMs - prior.cpuMs) / elapsed * 100).toFixed(2),
+      memoryMiB: +(current.memory / 1048576).toFixed(1), readBytes: current.read - prior.read, writeBytes: current.write - prior.write }];
+  });
+  report.performance.push({ label, elapsedMs: elapsed, rows, fixtureDbBytes: size(), fixtureDbDeltaBytes: size() - initialBytes });
 }
 async function noOverflow(page, label) {
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), `${label}: horizontal overflow`);
@@ -67,17 +96,39 @@ async function main() {
   await measure('desktop-one-tab', server.pid);
   const second = await desktop.newPage(); await second.goto(`http://127.0.0.1:${port}/`);
   await measure('desktop-two-tabs', server.pid);
+  const mobile = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true });
+  const phone = await mobile.newPage(); phone.on('pageerror', (error) => report.errors.push(error.message));
+  await phone.goto(`http://127.0.0.1:${reader}/`);
+  await phone.waitForFunction(() => document.getElementById('homeMemory').textContent.includes('GB'));
+  await measure('desktop-two-tabs-and-mobile', server.pid);
+  for (const route of ['summary?range=today&light=1', 'history?range=30d', 'activity?brief=1']) {
+    const ms = [];
+    for (let index = 0; index < 4; index++) {
+      const start = performance.now();
+      const response = await fetch(`http://127.0.0.1:${port}/api/${route}`);
+      assert.ok(response.ok, route);
+      await response.arrayBuffer();
+      ms.push(+(performance.now() - start).toFixed(1));
+    }
+    report.response.push({ route, firstMs: ms[0], repeatedMs: ms.slice(1).sort((a, b) => a - b)[1] });
+  }
+  if (baseline) return;
   await page.getByRole('button', { name: '電力・料金', exact: true }).click();
   await page.waitForFunction(() => document.getElementById('historyBrief').textContent.includes('平均'));
   await page.locator('#historyZoomIn').click();
   await page.locator('#historyChart').tap({ position: { x: 200, y: 110 } }).catch(() => page.locator('#historyChart').click({ position: { x: 200, y: 110 } }));
+  await page.locator('#sampleStatsButton').click();
+  await page.waitForFunction(() => document.getElementById('sampleStatsResult').textContent.includes('P95'));
   await page.screenshot({ path: path.join(dir, 'desktop-history.png'), fullPage: true });
   const day = formatDateInput(Date.now() - 86400000);
   const experiment = page.locator('#experimentForm');
-  await experiment.locator('..').locator('summary').click();
+  await page.getByText('任意の2期間を比較', { exact: true }).click();
   for (const field of ['beforeFrom', 'beforeTo', 'afterFrom', 'afterTo']) await experiment.locator(`[name="${field}"]`).fill(day);
   await experiment.getByRole('button').click();
   await page.locator('#experimentResult tbody tr').last().waitFor();
+  await page.locator('#experimentSave [name="note"]').fill('動作確認用の比較');
+  await page.locator('#experimentSave button').click();
+  await page.locator('#savedExperimentRows summary').first().waitFor();
   await page.locator('#savingsForm').locator('..').locator('summary').click();
   await page.locator('#savingsForm button').click();
   assert.match(await page.locator('#savingsResult').textContent(), /12か月/);
@@ -86,7 +137,9 @@ async function main() {
   await page.screenshot({ path: path.join(dir, 'desktop-activity.png'), fullPage: true });
   report.checks.push('desktop home, history zoom/tap, two custom periods, savings simulation, activity');
   await page.locator('[data-view="system"]').click();
-  await page.locator('#analysisPanel summary').click();
+  await page.locator('#systemItems dd').first().waitFor();
+  await page.screenshot({ path: path.join(dir, 'desktop-system.png'), fullPage: true });
+  await page.locator('[data-view="analysis"]').click();
   await page.locator('#analysisValues').waitFor();
   const powerChart = page.locator('#analysisCharts canvas').first();
   await powerChart.click({ position: { x: 180, y: 50 } });
@@ -97,22 +150,17 @@ async function main() {
   await noOverflow(page, 'desktop analysis');
   await page.screenshot({ path: path.join(dir, 'desktop-analysis.png'), fullPage: true });
   report.checks.push('shared chart cursor and on-demand Windows events');
-  const mobile = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true });
-  const phone = await mobile.newPage(); phone.on('pageerror', (error) => report.errors.push(error.message));
-  await phone.goto(`http://127.0.0.1:${reader}/`);
   await phone.waitForFunction(() => document.body.classList.contains('read-only'));
   await phone.waitForFunction(() => document.getElementById('homeMemory').textContent.includes('GB'));
   assert.equal(await phone.locator('#settingsButton').isVisible(), false);
   await noOverflow(phone, 'phone home');
   const nav = await phone.locator('#mainTabs').boundingBox(); assert.ok(nav.y > 730 && nav.y < 844, 'bottom navigation');
   await phone.screenshot({ path: path.join(dir, 'mobile-home.png'), fullPage: true });
-  await measure('desktop-two-tabs-and-mobile', server.pid);
   assert.equal(await phone.locator('#liveChart').evaluate((canvas) => canvas.style.height), '240px');
   assert.equal(await phone.locator('#liveChart').evaluate((canvas) => canvas.height), 720);
-  for (const view of ['history', 'sessions', 'system', 'storage']) {
+  for (const view of ['history', 'sessions', 'system', 'analysis', 'storage']) {
     await phone.locator(`[data-view="${view}"]`).click(); await phone.waitForTimeout(view === 'system' ? 3000 : 1000);
-    if (view === 'system') {
-      await phone.locator('#analysisPanel summary').tap();
+    if (view === 'analysis') {
       await phone.locator('#analysisValues').waitFor();
       assert.equal(await phone.locator('#analysisLoadEvents').isVisible(), false);
       assert.equal(await phone.locator('#diagnoseNetwork').isVisible(), false);
@@ -120,7 +168,7 @@ async function main() {
     await noOverflow(phone, `phone ${view}`);
     await phone.screenshot({ path: path.join(dir, `mobile-${view}.png`), fullPage: true });
   }
-  report.checks.push('390px all five views, touch chart, read-only controls');
+  report.checks.push('390px six views, touch chart, read-only controls');
   const snapshots = await Promise.all([1, 2, 3].map(() => fetch(`http://127.0.0.1:${reader}/api/system`).then((response) => response.json())));
   assert.equal(new Set(snapshots.map((value) => value.generatedAt)).size, 1);
   report.checks.push('three simultaneous system requests share snapshot');
@@ -144,6 +192,12 @@ async function main() {
   }
   for (const [index, folder] of folders.entries()) { const result = await fetch(`http://127.0.0.1:${storagePort}/api/result?path=${encodeURIComponent(folder)}`).then((response) => response.json()); assert.equal(result.summary.scannedBytes, (index + 1) * 2048); }
   const storagePage = await desktop.newPage(); await storagePage.goto(`http://127.0.0.1:${storagePort}/`); await storagePage.waitForTimeout(1000); await storagePage.screenshot({ path: path.join(dir, 'storage-saved-scans.png'), fullPage: true });
+  await page.locator('[data-view="storage"]').click();
+  await page.locator('#storageFrame').waitFor();
+  await page.locator('#storageTrend summary').click();
+  await page.locator('#recordStorage').click();
+  await page.waitForFunction(() => document.getElementById('storageTrendStatus').textContent.includes('最新の空き容量'));
+  await page.screenshot({ path: path.join(dir, 'desktop-storage.png'), fullPage: true });
   storage.kill(); report.checks.push('two real folder scans and cached selection');
   const target = path.join(dir, '日本語 更新先'); const targetApp = path.join(target, 'app'); fs.mkdirSync(targetApp, { recursive: true });
   fs.writeFileSync(path.join(targetApp, 'config.json'), '{"electricityRate":42,"unknownKey":"keep"}');

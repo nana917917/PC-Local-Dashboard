@@ -9,6 +9,8 @@ const { recentSessions } = require('../app/lib/sessions');
 const { readAnalysis } = require('../app/lib/analysis');
 const { categoryFor, intervalPowerPercentiles, periodTotals } = require('../app/lib/aggregate');
 const { summarizeLatency } = require('../app/lib/latency');
+const { advanceProfiles, rateAt } = require('../app/lib/power-profiles');
+const { oneSecondStatistics, idleReference } = require('../app/lib/power-statistics');
 const config = { electricityRate: 30, sensorFactor: 1, wallCalibration: 1, baseWatts: 25, monitorWatts: 0, idleWatts: 60, gameKeywords: ['valorant'] };
 
 test('プロセスの重複行・併用アプリ・時間平均を混同せずPC全体の記録を集計', () => {
@@ -118,4 +120,64 @@ test('P95を記録秒数で重み付けし、Pingの損失と0msを区別する'
   ]), { medianWatts: 50, p95Watts: 50 });
   assert.deepEqual(summarizeLatency([0, 2, null, 9]), { sent: 4, received: 3, lossPercent: 25, medianMs: 2, p95Ms: 9, jitterMs: 2 });
   assert.equal(summarizeLatency([null]).p95Ms, null);
+});
+
+test('校正・単価の境界と深夜の別単価を同じ日バケットで適用する', () => {
+  const db = new DatabaseSync(':memory:'); db.exec(MODERN_SCHEMA);
+  const start = new Date(2026, 6, 1, 0).getTime();
+  const after = { ...config, electricityRate: 40, offPeakFrom: 23, offPeakTo: 6, offPeakRate: 20, wallCalibration: 2 };
+  const updated = { ...after, powerProfiles: advanceProfiles(config, after, start + 1000) };
+  const cutoff = updated.powerProfiles[1].effectiveAt;
+  insertSample(db, { ts: start + 2000, watts: 25 });
+  insertSample(db, { ts: cutoff + 1000, watts: 25 });
+  insertSample(db, { ts: start + 6 * 3600000 + 2000, watts: 25 });
+  const bounds = { start, end: start + 7 * 3600000 };
+  const { totals } = periodTotals(db, bounds, 'day', 86400, updated);
+  assert.equal(rateAt(updated, cutoff - 1), 30);
+  assert.equal(rateAt(updated, cutoff + 1), 20);
+  assert.equal(rateAt(updated, start + 6 * 3600000), 40);
+  assert.ok(Math.abs(totals.kwh - (50 + 75 + 75) / 3600000) < 1e-10);
+  assert.ok(Math.abs(totals.cost - (50 * 30 + 75 * 20 + 75 * 40) / 3600000) < 1e-10);
+  const activity = activityReport(db, updated, 7, bounds.end);
+  assert.ok(Math.abs(activity.today.cost - totals.cost) < 1e-10);
+  assert.equal(totals.minWatts, 50);
+  assert.equal(totals.maxWatts, 75);
+  db.close();
+});
+
+test('1秒値のP95は0 Wを採用し、時間平均・欠損・1秒以外を除外する', () => {
+  const db = new DatabaseSync(':memory:'); db.exec(MODERN_SCHEMA);
+  const start = 1800000000000;
+  const raw = { ...config, baseWatts: 0 };
+  for (let i = 0; i < 20; i++) insertSample(db, { ts: start + i * 1000, watts: i === 19 ? 300 : 0 });
+  insertSample(db, { ts: start + 21000, watts: 900, periodSeconds: 3600, rollup: true });
+  insertSample(db, { ts: start + 22000, watts: 600, periodSeconds: 2 });
+  insertSample(db, { ts: start + 24000, watts: null });
+  assert.deepEqual(oneSecondStatistics(db, { start, end: start + 30000 }, raw),
+    { samples: 20, medianWatts: 0, p95Watts: 0, p10Watts: 0 });
+  assert.equal(idleReference(db, raw, start + 30000).suggestedWatts, null);
+  db.close();
+});
+
+test('低負荷の基準はCPU・GPU双方の有効な1秒記録が30分以上ある場合に出す', () => {
+  const db = new DatabaseSync(':memory:'); db.exec(MODERN_SCHEMA);
+  const start = 1800000000000;
+  const stamps = db.prepare('INSERT INTO timestamp (timestamp, period_type) VALUES (?, 1)');
+  const power = db.prepare("INSERT INTO total_data (timestamp_id, total_power_watts, period_type) VALUES (?, 50, 'second')");
+  const cpu = db.prepare('INSERT INTO cpu_data (timestamp_id, usage_percent) VALUES (?, 3)');
+  const gpu = db.prepare('INSERT INTO gpu_data (timestamp_id, usage_percent) VALUES (?, 0)');
+  db.exec('BEGIN');
+  for (let i = 0; i < 1800; i++) {
+    const id = stamps.run(start + i * 1000).lastInsertRowid;
+    power.run(id); cpu.run(id); gpu.run(id);
+  }
+  cpu.run(1);
+  db.exec('COMMIT');
+  const result = idleReference(db, config, start + 1800000);
+  assert.equal(result.samples, 1800);
+  assert.equal(result.referenceWatts, 75);
+  assert.equal(result.suggestedWatts, 85);
+  db.exec('DELETE FROM gpu_data WHERE timestamp_id=1');
+  assert.equal(idleReference(db, config, start + 1800000).suggestedWatts, null);
+  db.close();
 });

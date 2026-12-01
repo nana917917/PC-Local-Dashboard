@@ -121,7 +121,11 @@ async function driveStatus() {
   if (driveCache.value && Date.now() - driveCache.at < 120000) return driveCache.value;
   if (drivePending) return drivePending;
   drivePending = readDriveStatus();
-  try { const value = await drivePending; driveCache = { at: Date.now(), value }; return value; }
+  try {
+    const value = { ...await drivePending, updatedAt: Date.now() };
+    driveCache = { at: value.updatedAt, value };
+    return value;
+  }
   finally { drivePending = null; }
 }
 
@@ -169,6 +173,23 @@ async function readDriveStatus() {
   } catch (error) {
     return { status: 'error', drives: [], note: 'ドライブ情報の解析に失敗しました。' };
   }
+}
+
+async function readDriveReliability() {
+  if (process.platform !== 'win32') return [];
+  const script = `
+    [Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false)
+    $items=@(Get-PhysicalDisk -ErrorAction SilentlyContinue | ForEach-Object {
+      $disk=$_
+      $sample=Get-StorageReliabilityCounter -PhysicalDisk $disk -ErrorAction SilentlyContinue
+      [pscustomobject]@{ model=$disk.FriendlyName; media=[string]$disk.MediaType; health=[string]$disk.HealthStatus;
+        temperature=$sample.Temperature; wear=$sample.Wear; powerOnHours=$sample.PowerOnHours;
+        readErrors=$sample.ReadErrorsUncorrected; writeErrors=$sample.WriteErrorsUncorrected }
+    })
+    ConvertTo-Json -InputObject $items -Compress
+  `;
+  const output = await execFileText('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { timeout: 9000 });
+  return output ? JSON.parse(output) : [];
 }
 
 let windowsSensorCache = { at: 0, path: null, value: null };
@@ -373,4 +394,4 @@ async function systemPayload({ db, range = '15m', collectorPath }) {
   };
 }
 
-module.exports = { cpuUsagePercent, driveStatus, execFileText, gpuStatus, systemPayload, usageHistory };
+module.exports = { cpuUsagePercent, driveStatus, readDriveReliability, execFileText, gpuStatus, systemPayload, usageHistory };

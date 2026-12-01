@@ -6,6 +6,20 @@ import { dateTime, duration, energy, escapeHtml, integer, money, watts } from '.
 const byId = (id) => document.getElementById(id);
 
 export function createSessionsView(state) {
+  const reference = byId('idleReferenceButton');
+  reference.addEventListener('click', async () => {
+    const host = byId('idleReferenceResult');
+    reference.disabled = true;
+    host.textContent = '集計中…';
+    try {
+      const data = await getJson('/api/idle-reference');
+      host.textContent = data.suggestedWatts == null
+        ? `基準を推定できません。直近24時間に低負荷のCPU・GPU記録が30分以上必要です（該当 ${duration(data.samples)}）。`
+        : `低負荷の基準候補 ${watts(data.referenceWatts)} W · しきい値の目安 ${data.suggestedWatts} W。設定で変更できます。`;
+    } catch (error) {
+      host.textContent = error.name === 'AbortError' ? '' : error.message;
+    } finally { reference.disabled = false; }
+  });
   let applications = [];
   const search = byId('activitySearch');
   search.addEventListener('input', renderApplications);

@@ -9,18 +9,29 @@ const byId = (id) => document.getElementById(id);
 
 export function createSystemView(state) {
   const diagnose = byId('diagnoseNetwork');
+  const host = byId('networkDiagnosticResult');
+  const value = (number) => Number.isFinite(number) ? number.toFixed(1) : '—';
+  const latencyCells = (stats) => `<td>${stats.received} / ${stats.sent}</td><td>${value(stats.lossPercent)}</td><td>${value(stats.medianMs)}</td>
+    <td>${value(stats.p95Ms)}</td><td>${value(stats.jitterMs)}</td>`;
+  const latencyColumns = '<th>応答</th><th>損失 %</th><th>中央値 ms</th><th>P95 ms</th><th>ジッター ms</th>';
+  byId('showLatencyHistory').addEventListener('click', async () => {
+    try {
+      const { rows } = await getJson('/api/latency-history');
+      host.innerHTML = rows.length ? `<div class="table-wrap"><table><thead><tr><th>測定時刻</th><th>宛先</th>${latencyColumns}</tr></thead><tbody>
+        ${rows.flatMap(({ stamp, router, external }) => [[router, 'ゲートウェイ'], [external, '外部']].map(([stats, label]) =>
+          `<tr><td>${dateTime(stamp, { short: true })}</td><th scope="row">${label}</th>${latencyCells(stats)}</tr>`)).join('')}</tbody></table></div>`
+        : '<p>保存したPing測定はありません。</p>';
+    } catch (error) { if (error.name !== 'AbortError') host.textContent = error.message; }
+  });
   diagnose.addEventListener('click', async () => {
-    const host = byId('networkDiagnosticResult');
     diagnose.disabled = true;
     host.textContent = '測定中…';
     try {
-      const data = await postJson('/api/network-diagnostic', {});
+      const data = await postJson('/api/network-diagnostic', { record: byId('recordLatency').checked });
       if (!data.available) throw new Error('通信品質を測定できませんでした。');
-      const value = (number) => Number.isFinite(number) ? number.toFixed(1) : '—';
-      const rows = [['ゲートウェイ', data.router], ['1.1.1.1', data.external]].map(([label, stats]) => `<tr><th scope="row">${label}</th>
-        <td>${stats.received} / ${stats.sent}</td><td>${value(stats.lossPercent)}</td><td>${value(stats.medianMs)}</td>
-        <td>${value(stats.p95Ms)}</td><td>${value(stats.jitterMs)}</td></tr>`).join('');
-      host.innerHTML = `<div class="table-wrap"><table><thead><tr><th>宛先</th><th>応答</th><th>損失 %</th><th>中央値 ms</th><th>P95 ms</th><th>ジッター ms</th></tr></thead>
+      const rows = [['ゲートウェイ', data.router], ['1.1.1.1', data.external]]
+        .map(([label, stats]) => `<tr><th scope="row">${label}</th>${latencyCells(stats)}</tr>`).join('');
+      host.innerHTML = `<div class="table-wrap"><table><thead><tr><th>宛先</th>${latencyColumns}</tr></thead>
         <tbody>${rows}</tbody></table></div><p class="chart-note">ジッターは連続して応答したPingの遅延差の平均です。宛先がPingに応答しない場合もあります。</p>`;
     } catch (error) {
       host.textContent = error.message;

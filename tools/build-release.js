@@ -29,7 +29,7 @@ const ITEMS = [
 const FORBIDDEN_PATTERNS = [
   { pattern: /(^|\/)\.git(\/|$)/, reason: 'Git管理情報' },
   { pattern: /(^|\/)logs?(\/|$)/i, reason: 'ログ' },
-  { pattern: /\.db(-wal|-shm)?$/i, reason: '個人の記録DB' },
+  { pattern: /\.(?:db|sqlite|sqlite3)(-[^/]*)?(\.[^/]*)?$/i, reason: '個人の記録DB・ジャーナル' },
   { pattern: /WattSeal\.exe$/i, reason: '同梱しない計測エンジン' },
   { pattern: /(^|\/)node_modules(\/|$)/, reason: '依存関係（同梱不要）' },
   { pattern: /(^|\/)\.env/i, reason: '環境変数・秘密情報' },

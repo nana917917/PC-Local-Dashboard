@@ -24,6 +24,7 @@ const {
   enumerateBuckets,
   formatDateInput,
 } = require('./time');
+const { profileAt, rateAt, sqlPowerTerms } = require('./power-profiles');
 
 // 設定値による補正。生のWattSeal値（内部センサー）に倍率と校正係数を掛け、
 // 基板・モニターなど取得できない分を固定Wとして加える。
@@ -51,9 +52,9 @@ function adjustedWatts(rawWatts, config) {
   return Number(rawWatts || 0) * scale + Number(config.baseWatts || 0) + Number(config.monitorWatts || 0);
 }
 
-function adjustedWattsExpression(watts, config) {
-  const scale = Number(config.sensorFactor || 1) * Number(config.wallCalibration || 1);
-  return `((${watts}) * ${scale} + ${adjustedWatts(0, config)})`;
+function adjustedWattsExpression(watts, config, bounds) {
+  const { scale, base, monitor } = sqlPowerTerms(config, bounds);
+  return `((${watts}) * ${scale} + ${base} + ${monitor})`;
 }
 
 function idleThreshold(config) {
@@ -118,13 +119,22 @@ function bucketStartFromGroupKey(key, granularity, bucketSeconds) {
   return Number(key) * Math.max(1, Number(bucketSeconds || 3600)) * 1000;
 }
 
-function readGroupedRows(db, bounds, granularity, bucketSeconds) {
+function readGroupedRows(db, bounds, granularity, bucketSeconds, config) {
   const watts = wattsExpression(db, 'total_data');
   const energy = energyExpression(db, 'total_data');
   if (!watts || !energy) return [];
   const seconds = periodSecondsExpression(db, 't');
   const aggregated = aggregatedExpression(db, 'd', 't');
   const group = groupExpression(granularity, bucketSeconds);
+  const { scale, base, monitor, rate } = sqlPowerTerms(config, bounds);
+  const variableProfile = config.powerProfiles?.length || config.offPeakRate != null;
+  const corrected = variableProfile ? adjustedWattsExpression(watts, config, bounds) : watts;
+  const correctedEnergy = `((${energy}) * ${scale} + (${base} + ${monitor}) * ${seconds} * 1000000)`;
+  const profileStats = variableProfile ? `
+           SUM(CASE WHEN ${watts} IS NOT NULL THEN ${correctedEnergy} END) / ${UJ_PER_KWH}.0 AS adjusted_kwh,
+           SUM(CASE WHEN ${watts} IS NOT NULL THEN ${correctedEnergy} * ${rate} END) / ${UJ_PER_KWH}.0 AS cost,
+           SUM(CASE WHEN ${watts} IS NOT NULL THEN ${base} * ${seconds} END) / 3600000.0 AS base_kwh,
+           SUM(CASE WHEN ${watts} IS NOT NULL THEN ${monitor} * ${seconds} END) / 3600000.0 AS monitor_kwh,` : '';
   const sql = `
     SELECT ${group} AS group_key,
            COUNT(*) AS samples,
@@ -132,9 +142,10 @@ function readGroupedRows(db, bounds, granularity, bucketSeconds) {
            SUM(CASE WHEN ${watts} = 0 THEN 1 ELSE 0 END) AS zero_samples,
            COALESCE(SUM(CASE WHEN ${watts} IS NOT NULL THEN ${energy} END), 0) AS energy_uj,
            COALESCE(SUM(CASE WHEN ${watts} IS NOT NULL THEN ${seconds} END), 0) AS active_seconds,
+           ${profileStats}
            SUM(${aggregated}) AS rollup_rows,
-           MIN(CASE WHEN NOT (${aggregated}) THEN ${watts} END) AS min_watts,
-           MAX(CASE WHEN NOT (${aggregated}) THEN ${watts} END) AS max_watts,
+           MIN(CASE WHEN NOT (${aggregated}) THEN ${corrected} END) AS min_watts,
+           MAX(CASE WHEN NOT (${aggregated}) THEN ${corrected} END) AS max_watts,
            MIN(t.timestamp) AS first_ts,
            MAX(t.timestamp) AS last_ts
       FROM timestamp t
@@ -150,7 +161,7 @@ function readGroupedRows(db, bounds, granularity, bucketSeconds) {
 function buildBuckets(db, bounds, granularity, bucketSeconds, config, options = {}) {
   const maxBuckets = options.maxBuckets || 1600;
   const expected = enumerateBuckets(bounds.start, bounds.end, granularity, bucketSeconds, maxBuckets);
-  const rows = readGroupedRows(db, bounds, granularity, bucketSeconds);
+  const rows = readGroupedRows(db, bounds, granularity, bucketSeconds, config);
   const byKey = new Map(rows.map((row) => [String(row.group_key), row]));
   const now = Date.now();
   const buckets = [];
@@ -174,17 +185,21 @@ function buildBuckets(db, bounds, granularity, bucketSeconds, config, options = 
     const activeSeconds = Number(row.active_seconds || 0);
     const rollupRows = Number(row.rollup_rows || 0);
     const coveragePercent = expectedSeconds > 0 ? Math.min(100, activeSeconds / expectedSeconds * 100) : 0;
-    const totals = applyAdjustments(Number(row.energy_uj || 0) / UJ_PER_KWH, activeSeconds, config);
+    const rawKwh = Number(row.energy_uj || 0) / UJ_PER_KWH;
+    const hasProfile = row.adjusted_kwh != null;
+    const totals = hasProfile
+      ? { rawKwh, adjustedKwh: row.adjusted_kwh, cost: row.cost, averageWatts: row.adjusted_kwh * 3600000 / activeSeconds }
+      : applyAdjustments(rawKwh, activeSeconds, config);
     // 1時間平均しかない区間は、瞬間の最大・最小が分からないため null（創作しない）
     const aggregatedOnly = rollupRows > 0 && rollupRows === samples;
-    const maxWatts = (row.max_watts == null || aggregatedOnly) ? null : adjustedWatts(Number(row.max_watts), config);
-    const minWatts = (row.min_watts == null || aggregatedOnly) ? null : adjustedWatts(Number(row.min_watts), config);
+    const maxWatts = (row.max_watts == null || aggregatedOnly) ? null : hasProfile ? row.max_watts : adjustedWatts(row.max_watts, config);
+    const minWatts = (row.min_watts == null || aggregatedOnly) ? null : hasProfile ? row.min_watts : adjustedWatts(row.min_watts, config);
     const readable = samples - nullSamples;
     let quality = 'complete';
     if (readable <= 0) quality = 'missing';
     else if (coveragePercent < 85) quality = 'partial';
     else if (rollupRows > 0) quality = 'rollup';
-    else if (Number(row.max_watts) === 0 && zeroSamples === readable) quality = 'zero';
+    else if (zeroSamples === readable) quality = 'zero';
     if (readable <= 0) {
       buckets.push({
         ...emptyBucket(slot.start, granularity, expectedSeconds),
@@ -213,6 +228,8 @@ function buildBuckets(db, bounds, granularity, bucketSeconds, config, options = 
       quality,
       estimated: true,
       rawKwh: totals.rawKwh,
+      baseKwh: row.base_kwh ?? (Number(config.baseWatts || 0) * activeSeconds / 3600000),
+      monitorKwh: row.monitor_kwh ?? (Number(config.monitorWatts || 0) * activeSeconds / 3600000),
       kwh: totals.adjustedKwh,
       cost: totals.cost,
       averageWatts: totals.averageWatts,
@@ -256,6 +273,8 @@ function emptyBucket(timestamp, granularity, expectedSeconds) {
 
 function summarizeBuckets(buckets, bounds, granularity) {
   let kwh = 0;
+  let baseKwh = 0;
+  let monitorKwh = 0;
   let cost = 0;
   let activeSeconds = 0;
   let expectedSeconds = 0;
@@ -277,6 +296,8 @@ function summarizeBuckets(buckets, bounds, granularity) {
     zeroSamples += bucket.zeroSamples;
     if (bucket.missing) { missingBuckets += 1; continue; }
     kwh += Number(bucket.kwh || 0);
+    baseKwh += Number(bucket.baseKwh || 0);
+    monitorKwh += Number(bucket.monitorKwh || 0);
     cost += Number(bucket.cost || 0);
     activeSeconds += Number(bucket.activeSeconds || 0);
     if (bucket.quality === 'partial') partialBuckets += 1;
@@ -300,6 +321,8 @@ function summarizeBuckets(buckets, bounds, granularity) {
     missingSeconds,
     coveragePercent: Number(coveragePercent.toFixed(1)),
     kwh,
+    baseKwh,
+    monitorKwh,
     cost,
     averageWatts: activeSeconds > 0 ? kwh * 3_600_000 / activeSeconds : 0,
     maxWatts,
@@ -568,6 +591,7 @@ function applicationBreakdown(db, bounds, config, periodTotalsValue) {
 
 function componentBreakdown(db, bounds, config, periodTotalsValue) {
   const components = [];
+  const { scale } = sqlPowerTerms(config, bounds);
   let measuredSeconds = 0;
   for (const [table, label, key] of COMPONENT_TABLES) {
     if (!hasTable(db, table)) continue;
@@ -575,7 +599,7 @@ function componentBreakdown(db, bounds, config, periodTotalsValue) {
     if (!watts) continue;
     const seconds = periodSecondsExpression(db, 't');
     const row = db.prepare(`
-      SELECT COALESCE(SUM(${watts} * ${seconds}), 0) AS watt_seconds,
+      SELECT COALESCE(SUM(${watts} * ${seconds} * ${scale}), 0) AS watt_seconds,
              COUNT(*) AS samples
         FROM timestamp t JOIN ${table} d ON d.timestamp_id = t.id
         LEFT JOIN total_data td ON td.timestamp_id = t.id
@@ -587,14 +611,14 @@ function componentBreakdown(db, bounds, config, periodTotalsValue) {
       key,
       label,
       samples: Number(row?.samples || 0),
-      kwh: wattSeconds / 3_600_000 * Number(config.sensorFactor || 1) * Number(config.wallCalibration || 1),
+      kwh: wattSeconds / 3_600_000,
       estimated: key === 'ram' || key === 'disk' || key === 'network',
     });
   }
-  const scale = Number(config.sensorFactor || 1) * Number(config.wallCalibration || 1);
   const measuredKwh = components.reduce((sum, item) => sum + item.kwh, 0);
-  const monitorKwh = Number(config.monitorWatts || 0) * Number(periodTotalsValue.activeSeconds || 0) / 3_600_000;
-  const baseKwh = Number(config.baseWatts || 0) * Number(periodTotalsValue.activeSeconds || 0) / 3_600_000;
+  const seconds = Number(periodTotalsValue.activeSeconds || 0);
+  const monitorKwh = periodTotalsValue.monitorKwh ?? (Number(config.monitorWatts || 0) * seconds / 3600000);
+  const baseKwh = periodTotalsValue.baseKwh ?? (Number(config.baseWatts || 0) * seconds / 3600000);
   const overhead = Math.max(0, Number(periodTotalsValue.kwh || 0) - measuredKwh - monitorKwh - baseKwh);
   if (baseKwh > 0) components.push({ key: 'base', label: 'マザーボード・ファン等（設定値）', kwh: baseKwh, samples: 0, estimated: true });
   if (overhead > 0.0001) components.push({ key: 'overhead', label: '電源損失など（差分）', kwh: overhead, samples: 0, estimated: true });
@@ -605,7 +629,7 @@ function componentBreakdown(db, bounds, config, periodTotalsValue) {
       .map((item) => ({
         ...item,
         percent: sum > 0 ? item.kwh / sum * 100 : 0,
-        cost: item.kwh * Number(config.electricityRate || 0),
+        cost: sum > 0 ? periodTotalsValue.cost * item.kwh / sum : 0,
       }))
       .filter((item) => item.kwh > 0 || item.key === 'cpu')
       .sort((a, b) => b.kwh - a.kwh),
@@ -638,7 +662,8 @@ function currentReading(db, config) {
   const stale = ageSeconds > 15 || aggregatedRow;
   return {
     rawWatts: Number(row.raw_watts),
-    watts: adjustedWatts(Number(row.raw_watts), config),
+    watts: adjustedWatts(Number(row.raw_watts), profileAt(config, timestamp)),
+    electricityRate: rateAt(config, timestamp),
     timestamp,
     ageSeconds,
     periodSeconds,
@@ -668,22 +693,22 @@ function dailyHeatmap(db, bounds, config) {
   if (!hasTimestampTable(db) || !hasTable(db, 'total_data')) return { cells: [], maxWatts: 0 };
   const watts = wattsExpression(db, 'total_data');
   if (!watts) return { cells: [], maxWatts: 0 };
+  const adjusted = adjustedWattsExpression(watts, config, bounds);
+  const seconds = periodSecondsExpression(db);
   const rows = db.prepare(`
     SELECT CAST(strftime('%w', d.stamp / 1000, 'unixepoch', 'localtime') AS INTEGER) AS weekday,
            CAST(strftime('%H', d.stamp / 1000, 'unixepoch', 'localtime') AS INTEGER) AS hour,
-           AVG(d.value) AS watts,
+           SUM(d.value * d.seconds) / SUM(d.seconds) AS watts,
            COUNT(*) AS samples
-      FROM (SELECT t.timestamp AS stamp, (${watts}) AS value
+      FROM (SELECT t.timestamp AS stamp, ${adjusted} AS value, ${seconds} AS seconds
               FROM timestamp t JOIN total_data d ON d.timestamp_id = t.id
-             WHERE t.timestamp >= ? AND t.timestamp <= ?
+             WHERE t.timestamp >= ? AND t.timestamp <= ? AND ${watts} IS NOT NULL
                ${dedupCondition(db)}) d
      GROUP BY weekday, hour`).all(bounds.start, bounds.end, bounds.start, bounds.end);
-  const scale = Number(config.sensorFactor || 1) * Number(config.wallCalibration || 1);
-  const fixed = Number(config.baseWatts || 0) + Number(config.monitorWatts || 0);
   const cells = rows.map((row) => ({
     weekday: Number(row.weekday || 0),
     hour: Number(row.hour || 0),
-    watts: Number(row.watts || 0) * scale + fixed,
+    watts: Number(row.watts),
     samples: Number(row.samples || 0),
   }));
   return { cells, maxWatts: cells.reduce((max, cell) => Math.max(max, cell.watts), 0) };
@@ -694,24 +719,24 @@ function hourlyProfile(db, bounds, config) {
   if (!hasTimestampTable(db) || !hasTable(db, 'total_data')) return [];
   const watts = wattsExpression(db, 'total_data');
   if (!watts) return [];
+  const adjusted = adjustedWattsExpression(watts, config, bounds);
+  const seconds = periodSecondsExpression(db);
   const rows = db.prepare(`
     SELECT CAST(strftime('%H', t.timestamp / 1000, 'unixepoch', 'localtime') AS INTEGER) AS hour,
-           AVG(${watts}) AS watts,
-           MAX(${watts}) AS max_watts,
+           SUM(${adjusted} * ${seconds}) / SUM(${seconds}) AS watts,
+           MAX(CASE WHEN NOT (${aggregatedExpression(db)}) THEN ${adjusted} END) AS max_watts,
            COUNT(*) AS samples
       FROM timestamp t JOIN total_data d ON d.timestamp_id = t.id
-     WHERE t.timestamp >= ? AND t.timestamp <= ?
+     WHERE t.timestamp >= ? AND t.timestamp <= ? AND ${watts} IS NOT NULL
        ${dedupCondition(db)}
      GROUP BY hour ORDER BY hour`).all(bounds.start, bounds.end, bounds.start, bounds.end);
-  const scale = Number(config.sensorFactor || 1) * Number(config.wallCalibration || 1);
-  const fixed = Number(config.baseWatts || 0) + Number(config.monitorWatts || 0);
   const byHour = new Map(rows.map((row) => [Number(row.hour), row]));
   return Array.from({ length: 24 }, (_, hour) => {
     const row = byHour.get(hour);
     return {
       hour,
-      watts: row ? Number(row.watts || 0) * scale + fixed : null,
-      maxWatts: row && row.max_watts != null ? Number(row.max_watts) * scale + fixed : null,
+      watts: row ? Number(row.watts) : null,
+      maxWatts: row?.max_watts ?? null,
       samples: row ? Number(row.samples) : 0,
       missing: !row,
     };
@@ -730,6 +755,7 @@ function powerEvents(buckets, options = {}) {
     .map((bucket) => ({
       timestamp: bucket.timestamp,
       granularity: bucket.granularity,
+      end: bucket.end,
       maxWatts: bucket.maxWatts,
       averageWatts: bucket.averageWatts,
       kwh: bucket.kwh,

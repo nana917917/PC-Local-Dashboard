@@ -4,6 +4,7 @@ dist/
 _scratch/
 app/WattSeal.exe
 app/power_monitoring.db*
+app/insights.db*
 app/dashboard.pid
 app/node-path.txt
 app/logs/

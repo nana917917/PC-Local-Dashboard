@@ -6,6 +6,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { normalizeNetworkList } = require('./security');
+const { HOUR_MS, terms, advanceProfiles } = require('./power-profiles');
 
 const APP_CATEGORIES = Object.freeze([
   { key: 'game', label: 'ゲーム' },
@@ -52,6 +53,9 @@ const DEFAULT_CONFIG = Object.freeze({
   mobileShowApps: false,
   mobileService: false,
   idleWatts: 60,
+  offPeakFrom: null,
+  offPeakTo: null,
+  offPeakRate: null,
 });
 
 function numberInRange(value, fallback, min, max) {
@@ -114,7 +118,16 @@ function categoryMap(value, fallback = {}) {
   return result;
 }
 
-function normalizeConfig(source = {}) {
+function nullableNumber(value, max, integer = false) {
+  if (value == null || value === '') return null;
+  return (integer ? integerInRange : numberInRange)(value, null, 0, max);
+}
+
+function normalizeConfig(source = {}, includeProfiles = true) {
+  const offPeakFrom = nullableNumber(source.offPeakFrom, 23, true);
+  const offPeakTo = nullableNumber(source.offPeakTo, 23, true);
+  const offPeakRate = nullableNumber(source.offPeakRate, 200);
+  const scheduledRate = offPeakFrom != null && offPeakTo != null && offPeakFrom !== offPeakTo && offPeakRate != null;
   return {
     electricityRate: numberInRange(source.electricityRate, DEFAULT_CONFIG.electricityRate, 0, 200),
     sensorFactor: numberInRange(source.sensorFactor, DEFAULT_CONFIG.sensorFactor, 0.5, 2),
@@ -135,7 +148,22 @@ function normalizeConfig(source = {}) {
     mobileShowApps: booleanValue(source.mobileShowApps, false),
     mobileService: booleanValue(source.mobileService, false),
     idleWatts: numberInRange(source.idleWatts, 60, 10, 300),
+    offPeakFrom: scheduledRate ? offPeakFrom : null,
+    offPeakTo: scheduledRate ? offPeakTo : null,
+    offPeakRate: scheduledRate ? offPeakRate : null,
+    ...(includeProfiles ? { powerProfiles: normalizeProfiles(source.powerProfiles) } : {}),
   };
+}
+
+function normalizeProfiles(value) {
+  if (!Array.isArray(value)) return [];
+  const unique = new Map();
+  for (const entry of value) {
+    if (!entry || !Number.isSafeInteger(entry.effectiveAt) || entry.effectiveAt < 0 || entry.effectiveAt % HOUR_MS !== 0) continue;
+    const offsetMinutes = integerInRange(entry.offsetMinutes ?? NaN, null, -840, 840);
+    unique.set(entry.effectiveAt, { effectiveAt: entry.effectiveAt, offsetMinutes, ...terms(normalizeConfig(entry, false)) });
+  }
+  return unique.has(0) ? [...unique.values()].sort((a, b) => a.effectiveAt - b.effectiveAt) : [];
 }
 
 function createConfigStore(configPath) {
@@ -165,10 +193,11 @@ function createConfigStore(configPath) {
       merged.appCategoryMap = categoryMap(provided.appCategoryMap, current.appCategoryMap);
     }
     const next = normalizeConfig(merged);
+    next.powerProfiles = advanceProfiles(current, next);
     // 未知のキー（将来のバージョンの設定など）は消さずに残す
     const extras = {};
     for (const [key, value] of Object.entries(provided)) {
-      if (!Object.prototype.hasOwnProperty.call(DEFAULT_CONFIG, key)) extras[key] = value;
+      if (key !== 'powerProfiles' && !Object.prototype.hasOwnProperty.call(DEFAULT_CONFIG, key)) extras[key] = value;
     }
     const onDisk = { ...raw, ...extras, ...next };
     const tempPath = `${configPath}.tmp`;

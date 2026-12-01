@@ -11,18 +11,21 @@ const { randomBytes, timingSafeEqual } = require('node:crypto');
 const { publicData } = require('./lib/public-data');
 const { execFile, spawn } = require('node:child_process');
 
-const { createConfigStore, APP_CATEGORIES, DISPLAY_UNITS, RANGE_KEYS } = require('./lib/config');
+const { createConfigStore, DEFAULT_CONFIG, APP_CATEGORIES, DISPLAY_UNITS, RANGE_KEYS } = require('./lib/config');
 const { createLogger } = require('./lib/logs');
 const { createCache } = require('./lib/cache');
 const { createDatabase, hasTable, wattsExpression, aggregatedExpression, periodSecondsExpression } = require('./lib/db');
 const {
   applicationBreakdown, classifyState, compareTotals, componentBreakdown,
-  currentReading, dailyHeatmap, gapsInRange, hourlyProfile, idleRuns, intervalPowerPercentiles, periodTotals, powerEvents,
+  adjustedWattsExpression, currentReading, dailyHeatmap, gapsInRange, hourlyProfile, idleRuns, intervalPowerPercentiles, periodTotals, powerEvents,
 } = require('./lib/aggregate');
 const { recentSessions } = require('./lib/sessions');
 const { activityReport } = require('./lib/activity');
-const { systemPayload, usageHistory, cpuUsagePercent, driveStatus, gpuStatus } = require('./lib/system');
+const { systemPayload, usageHistory, cpuUsagePercent, driveStatus, readDriveReliability, gpuStatus } = require('./lib/system');
 const { readAnalysis, readWindowsEvents } = require('./lib/analysis');
+const { profileAt, rateAt } = require('./lib/power-profiles');
+const { oneSecondStatistics, idleReference } = require('./lib/power-statistics');
+const { createJournal } = require('./lib/journal');
 const { runLatencyCheck } = require('./lib/latency');
 const { buildCsv, buildJson, createDatabaseBackup, deleteRange, temporaryBackupPath } = require('./lib/export');
 const { DAY_MS, comparisonBounds, formatDateInput, granularityForSpan, localStartOfMonth, safeRange } = require('./lib/time');
@@ -45,16 +48,18 @@ const STORAGE_PORT = Number(process.env.PC_STORAGE_PORT || 17892);
 // Tailscale Serve は必ずこの読取専用口へ向ける。本体APIとは別のHTTPサーバーで、
 // loopback 経由でも権限を LAN として固定する。
 const READ_ONLY_PORT = Number(process.env.PC_POWER_READONLY_PORT || 17893);
-const APP_VERSION = '0.14.0-rc.1';
+const APP_VERSION = '0.14.0-rc.2';
 // 既定は「ブラウザーを閉じて約10分」。PC_POWER_IDLE_MSは動作確認用の上書き（通常は使わない）。
 const IDLE_EXIT_MS = Number(process.env.PC_POWER_IDLE_MS || 10 * 60 * 1000);
 
 const configStore = createConfigStore(CONFIG_PATH);
+const journal = createJournal(path.join(path.dirname(CONFIG_PATH), 'insights.db'));
 const logger = createLogger({ dir: LOG_DIR, paths: [APP_DIR, DB_PATH, CONFIG_PATH] });
 const database = createDatabase({ path: DB_PATH });
 // 重い集計は短期キャッシュして、数秒ごとの更新でも軽く保つ
 const heavyCache = createCache({ ttlMs: 120000, maxEntries: 24 });
 const reportCache = createCache({ ttlMs: 15000, maxEntries: 12 });
+const boundsCache = createCache({ ttlMs: 30000, maxEntries: 1 });
 const initialConfig = configStore.load();
 const viewerStart = process.argv.includes('--viewer-if-enabled');
 if (viewerStart && !initialConfig.mobileService) process.exit(0);
@@ -252,6 +257,7 @@ function configSignature(config) {
   return [
     config.electricityRate, config.sensorFactor, config.wallCalibration,
     config.baseWatts, config.monitorWatts, config.thresholdWatts, config.idleWatts,
+    config.offPeakFrom, config.offPeakTo, config.offPeakRate, JSON.stringify(config.powerProfiles),
     JSON.stringify(config.appCategoryMap), JSON.stringify(config.gameKeywords),
   ].join('-');
 }
@@ -284,7 +290,7 @@ function resolvePeriod(params, config) {
   if (!bounds) throw httpError('期間の指定が正しくありません。日付を確認してください。');
 
   let recorded = { first: null, last: null };
-  try { recorded = database.bounds(); } catch (_) {}
+  try { recorded = boundsCache.get('database', database.bounds).value; } catch (_) {}
   if (key === 'all' && recorded.first) {
     const firstDay = new Date(recorded.first);
     bounds.start = new Date(firstDay.getFullYear(), firstDay.getMonth(), firstDay.getDate()).getTime();
@@ -460,7 +466,7 @@ function summaryPayload(params, config) {
   }))).value;
   const quickStats = quickStatsPayload(config);
   const peakBucket = report.totals.peakCostBucket;
-  const runningCostPerHour = state.current.watts == null ? null : state.current.watts / 1000 * config.electricityRate;
+  const runningCostPerHour = state.current.watts == null ? null : state.current.watts / 1000 * rateAt(config, Date.now());
   const previousForCompat = report.previous ? { ...report.previous.totals, adjustedKwh: report.previous.totals.kwh } : null;
   const insights = {
     previousLabel: report.previous?.label || null,
@@ -587,25 +593,25 @@ function realtimePayload(minutes, config) {
     if (!watts) return { minutes: safeMinutes, points: [], peak: null, leaders: { application: null, component: null } };
     const bucketMs = safeMinutes <= 5 ? 1000 : safeMinutes <= 15 ? 2000 : 10000;
     const aggregated = aggregatedExpression(db, 'd', 't');
+    const adjusted = adjustedWattsExpression(watts, config, bounds);
     const rows = db.prepare(`
       SELECT CAST(t.timestamp / ? AS INTEGER) * ? AS stamp,
              AVG(${watts}) AS raw_watts,
-             MAX(${watts}) AS max_watts,
-             MIN(${watts}) AS min_watts,
+             AVG(${adjusted}) AS watts,
+             MAX(${adjusted}) AS max_watts,
+             MIN(${adjusted}) AS min_watts,
              MAX(${periodSecondsExpression(db, 't')}) AS sample_seconds,
-             COUNT(*) AS samples
+             COUNT(${watts}) AS samples
         FROM timestamp t JOIN total_data d ON d.timestamp_id = t.id
        WHERE t.timestamp >= ? AND NOT (${aggregated})
        GROUP BY stamp ORDER BY stamp`).all(bucketMs, bucketMs, bounds.start);
-    const scale = Number(config.sensorFactor || 1) * Number(config.wallCalibration || 1);
-    const fixed = Number(config.baseWatts || 0) + Number(config.monitorWatts || 0);
     const points = rows
       .filter((row) => row.raw_watts != null)
       .map((row) => ({
         timestamp: Number(row.stamp),
         rawWatts: Number(row.raw_watts),
-        watts: Number(row.raw_watts) * scale + fixed,
-        maxWatts: row.max_watts == null ? null : Number(row.max_watts) * scale + fixed,
+        watts: row.watts,
+        maxWatts: row.max_watts,
         samples: Number(row.samples || 0),
         durationMs: Number(row.sample_seconds || 1) * 1000,
       }));
@@ -613,9 +619,9 @@ function realtimePayload(minutes, config) {
     const valid = rows.filter((row) => row.raw_watts != null);
     const count = valid.reduce((sum, row) => sum + Number(row.samples), 0);
     return { generatedAt: Date.now(), minutes: safeMinutes, bounds, points, peak, current: currentReading(db, config),
-      averageWatts: count ? valid.reduce((sum, row) => sum + Number(row.raw_watts) * Number(row.samples), 0) / count * scale + fixed : null,
-      minWatts: valid.length ? Math.min(...valid.map((row) => row.min_watts)) * scale + fixed : null,
-      maxWatts: valid.length ? Math.max(...valid.map((row) => row.max_watts)) * scale + fixed : null,
+      averageWatts: count ? valid.reduce((sum, row) => sum + row.watts * row.samples, 0) / count : null,
+      minWatts: valid.length ? Math.min(...valid.map((row) => row.min_watts)) : null,
+      maxWatts: valid.length ? Math.max(...valid.map((row) => row.max_watts)) : null,
       leaders: liveLeaders(db, config) };
   });
 }
@@ -624,7 +630,8 @@ function liveLeaders(db, config) {
   if (!hasTable(db, 'timestamp')) return { application: null, component: null };
   const latest = db.prepare('SELECT id, timestamp FROM timestamp ORDER BY timestamp DESC LIMIT 1').get();
   if (!latest) return { application: null, component: null };
-  const scale = Number(config.sensorFactor || 1) * Number(config.wallCalibration || 1);
+  const active = profileAt(config, latest.timestamp);
+  const scale = active.sensorFactor * active.wallCalibration;
   let application = null;
   if (hasTable(db, 'process_data')) {
     const watts = wattsExpression(db, 'process_data', 'p');
@@ -735,6 +742,7 @@ async function storageStatusPayload() {
 // 画面が2秒ごとに更新してもPCに負担をかけないようにする。
 let systemCache = { at: 0, range: null, payload: null };
 let systemPending = null;
+let reliabilityPending = null;
 let briefCpu = { at: 0, value: null };
 let briefGpu = { at: 0, value: { available: false, status: 'pending' } };
 const systemHistoryCache = createCache({ ttlMs: 30000, maxEntries: 2 });
@@ -849,7 +857,8 @@ function energyComparison(params, config) {
     const comparison = compareTotals(changed, { bounds: before, totals: baseline }, { label: '期間A' });
     const fields = ({ activeSeconds, averageWatts, kwh, cost, coveragePercent, resolution }) =>
       ({ activeSeconds, averageWatts: activeSeconds ? averageWatts : null, kwh, cost, coveragePercent, resolution });
-    return { before: fields(baseline), after: fields(changed), comparable: comparison.comparable,
+    return { before: fields(baseline), after: fields(changed), beforeBounds: { start: before.start, end: before.end },
+      afterBounds: { start: after.start, end: after.end }, comparable: comparison.comparable,
       reason: comparison.reason, sameLength: Math.abs((before.end - before.start) - (after.end - after.start)) <= 60000 };
   })).value;
 }
@@ -906,6 +915,7 @@ async function clearPowerHistory(confirmation) {
   startBackgroundCollector();
   heavyCache.clear();
   reportCache.clear();
+  boundsCache.clear();
   logger.info('電力履歴を初期化しました（本人操作）。');
   return { cleared: true };
 }
@@ -930,6 +940,7 @@ async function deleteRangeAction(body) {
     database.invalidate();
     heavyCache.clear();
     reportCache.clear();
+    boundsCache.clear();
   }
   logger.info(`指定期間の記録を削除しました: ${from}〜${to}（${result.deletedSamples}件）`);
   logger.detail('power.deleteRange', { from, to, deletedSamples: result.deletedSamples, deletedRows: result.deletedRows });
@@ -1044,7 +1055,7 @@ function streamFile(res, filePath, options) {
 
 const READ_ONLY_LAN_ALLOWED = new Set([
   '/api/ping', '/api/summary', '/api/history', '/api/realtime', '/api/system', '/api/data-status',
-  '/api/breakdown', '/api/sessions', '/api/activity', '/api/analysis', '/api/energy-comparison',
+  '/api/breakdown', '/api/sessions', '/api/activity', '/api/analysis', '/api/energy-comparison', '/api/power-statistics', '/api/idle-reference',
   '/api/access-info', '/api/settings', '/api/storage-status',
 ]);
 
@@ -1154,13 +1165,72 @@ async function handleDashboardRequest(req, res, forcedKind = null) {
       jsonResponse(res, 200, energyComparison(url.searchParams, config));
       return;
     }
+    if (req.method === 'GET' && url.pathname === '/api/power-statistics') {
+      const { bounds } = resolvePeriod(url.searchParams, config);
+      if (bounds.end - bounds.start > 7 * DAY_MS) throw httpError('1秒記録の統計は7日以内の期間を選んでください。');
+      const key = `sample-stats:${bounds.start}:${Math.floor(bounds.end / 60000)}:${configSignature(config)}`;
+      jsonResponse(res, 200, heavyCache.get(key, () => withDb((db) => oneSecondStatistics(db, bounds, config))).value);
+      return;
+    }
+    if (req.method === 'GET' && url.pathname === '/api/idle-reference') {
+      const key = `idle-reference:${configSignature(config)}`;
+      jsonResponse(res, 200, heavyCache.get(key, () => withDb((db) => idleReference(db, config))).value);
+      return;
+    }
     if (req.method === 'POST' && url.pathname === '/api/windows-events') {
       const { start, end } = analysisBounds(url.searchParams);
       jsonResponse(res, 200, await readWindowsEvents(start, end));
       return;
     }
     if (req.method === 'POST' && url.pathname === '/api/network-diagnostic') {
-      jsonResponse(res, 200, await runLatencyCheck());
+      const body = parseJson(await readBody(req));
+      const result = await runLatencyCheck();
+      if (body.record === true) journal.recordLatency(result);
+      jsonResponse(res, 200, result);
+      return;
+    }
+    if (req.method === 'GET' && url.pathname === '/api/latency-history') {
+      jsonResponse(res, 200, { rows: journal.latencyHistory() });
+      return;
+    }
+    if (req.method === 'GET' && url.pathname === '/api/experiments') {
+      jsonResponse(res, 200, { experiments: journal.experiments() });
+      return;
+    }
+    if (req.method === 'POST' && url.pathname === '/api/experiments') {
+      const input = parseJson(await readBody(req));
+      const params = new URLSearchParams();
+      for (const key of ['beforeFrom', 'beforeTo', 'afterFrom', 'afterTo']) {
+        if (typeof input.periods?.[key] === 'string') params.set(key, input.periods[key]);
+      }
+      const result = energyComparison(params, config);
+      const note = typeof input.note === 'string' ? input.note.trim().slice(0, 500) : '';
+      if (!note) throw httpError('設定変更の内容を入力してください。');
+      const span = { start: Math.min(result.beforeBounds.start, result.afterBounds.start), end: Math.max(result.beforeBounds.end, result.afterBounds.end) };
+      const profiles = [profileAt(config, span.start), ...(config.powerProfiles || []).filter((p) => p.effectiveAt > span.start && p.effectiveAt < span.end)];
+      jsonResponse(res, 201, journal.saveExperiment({ note, periods: Object.fromEntries(params), result, profiles: profiles.map((p) =>
+        ({ effectiveAt: p.effectiveAt ?? 0, offsetMinutes: p.offsetMinutes, electricityRate: p.electricityRate, sensorFactor: p.sensorFactor, wallCalibration: p.wallCalibration,
+          baseWatts: p.baseWatts, monitorWatts: p.monitorWatts, offPeakFrom: p.offPeakFrom, offPeakTo: p.offPeakTo, offPeakRate: p.offPeakRate })) }));
+      return;
+    }
+    if (req.method === 'POST' && url.pathname === '/api/experiments/remove') {
+      const id = Number(parseJson(await readBody(req)).id);
+      if (!Number.isSafeInteger(id) || id < 1) throw httpError('比較メモを指定してください。');
+      jsonResponse(res, 200, { removed: journal.removeExperiment(id) });
+      return;
+    }
+    if (req.method === 'GET' && url.pathname === '/api/storage-history') {
+      jsonResponse(res, 200, { rows: journal.driveHistory() });
+      return;
+    }
+    if (req.method === 'POST' && url.pathname === '/api/storage-history') {
+      const snapshot = await driveStatus();
+      jsonResponse(res, 200, { saved: journal.recordDriveUsage(snapshot.drives, snapshot.updatedAt), rows: journal.driveHistory() });
+      return;
+    }
+    if (req.method === 'POST' && url.pathname === '/api/drive-reliability') {
+      if (!reliabilityPending) reliabilityPending = readDriveReliability().finally(() => { reliabilityPending = null; });
+      jsonResponse(res, 200, { rows: await reliabilityPending });
       return;
     }
     if (req.method === 'GET' && url.pathname === '/api/realtime') {
@@ -1266,7 +1336,11 @@ async function handleDashboardRequest(req, res, forcedKind = null) {
       return;
     }
     if (req.method === 'POST' && url.pathname === '/api/reset-settings') {
-      const next = configStore.save({});
+      const keys = ['electricityRate', 'sensorFactor', 'wallCalibration', 'baseWatts', 'monitorWatts', 'monthlyBudget',
+        'offPeakFrom', 'offPeakTo', 'offPeakRate', 'defaultRange', 'displayUnit', 'updateIntervalSeconds', 'thresholdWatts', 'idleWatts'];
+      const next = configStore.save(Object.fromEntries(keys.map((key) => [key, DEFAULT_CONFIG[key]])));
+      heavyCache.clear();
+      reportCache.clear();
       logger.info('計算・表示の設定を初期値へ戻しました。');
       jsonResponse(res, 200, next);
       return;

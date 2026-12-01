@@ -115,6 +115,7 @@ describe('リバースプロキシ用の読取専用入口', () => {
       const end = Date.now();
       const day = formatDateInput(end - 86400000);
       const routes = ['ping', 'summary', 'history', 'realtime', 'system', 'data-status', 'breakdown', 'sessions', 'activity', 'access-info', 'settings', 'storage-status',
+        'power-statistics?range=today', 'idle-reference',
         `analysis?start=${end - 900000}&end=${end}`,
         `energy-comparison?beforeFrom=${day}&beforeTo=${day}&afterFrom=${day}&afterTo=${day}`];
       for (const route of routes) {
@@ -136,12 +137,14 @@ describe('リバースプロキシ用の読取専用入口', () => {
   it('全変更メソッド・管理GET・偽装ヘッダーを拒否し、静的ファイルからも情報を漏らさない', async () => {
     await withServer('readonly-method-matrix', async (port, fixture, reader) => {
       for (const method of ['POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']) {
-        for (const route of ['/api/settings', '/api/restart', '/api/open-storage', '/api/clear-storage-cache', '/api/clear-power-history', '/api/delete-range', '/api/windows-events', '/api/network-diagnostic']) {
+        for (const route of ['/api/settings', '/api/restart', '/api/open-storage', '/api/clear-storage-cache', '/api/clear-power-history', '/api/delete-range', '/api/windows-events', '/api/network-diagnostic',
+          '/api/drive-reliability', '/api/storage-history', '/api/experiments', '/api/experiments/remove']) {
           const response = await request(reader, route, { method, body: '{}', headers: { Host: '127.0.0.1', Forwarded: 'for=127.0.0.1', 'X-Forwarded-For': '127.0.0.1', 'Tailscale-User-Login': 'test@example.invalid' } });
           assert.equal(response.statusCode, 403, `${method} ${route}`);
         }
       }
-      for (const route of ['/api/admin-session', '/api/backup/db', '/api/logs', '/api/export', '/api/export.json', '/api/open-storage']) assert.equal((await request(reader, route)).statusCode, 403, route);
+      for (const route of ['/api/admin-session', '/api/backup/db', '/api/logs', '/api/export', '/api/export.json', '/api/open-storage',
+        '/api/experiments', '/api/storage-history', '/api/latency-history']) assert.equal((await request(reader, route)).statusCode, 403, route);
       for (const route of ['/../server.js', '/%2e%2e/%2e%2e/server.js', '/js/../../config.json']) {
         const response = await request(reader, route); assert.notEqual(response.statusCode, 200, route); assert.ok(!response.body.includes(fixture.dbPath));
       }
@@ -564,18 +567,43 @@ describe('ログ', () => {
 });
 
 describe('価格と単位の整合', () => {
-  it('料金は単価×kWhで、単価変更が再計算に反映される', async () => {
-    await withServer('today', async (port) => {
-      const before = await summary(port, 'range=today');
-      const expected = before.totals.kwh * before.config.electricityRate * before.config.wallCalibration;
+  it('単価変更は次の正時に予約し、すでに記録された料金を変えない', async () => {
+    await withServer('today', async (port, _fixture, reader) => {
+      const before = await summary(port, 'range=yesterday');
+      const expected = before.totals.kwh * before.config.electricityRate;
       assert.ok(Math.abs(before.totals.cost - expected) < 0.01);
-      await request(port, '/api/settings', {
+      const response = await request(port, '/api/settings', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ electricityRate: 62 }),
       });
-      const after = await summary(port, 'range=today');
-      assert.ok(Math.abs(after.totals.cost - before.totals.cost * 2) < Math.max(1, before.totals.cost * 0.02));
+      assert.equal(response.statusCode, 200);
+      const { powerProfiles } = JSON.parse(response.body);
+      assert.equal(powerProfiles[0].electricityRate, before.config.electricityRate);
+      assert.equal(powerProfiles[1].electricityRate, 62);
+      assert.equal(powerProfiles[1].effectiveAt % 3600000, 0);
+      const after = await summary(port, 'range=yesterday');
+      assert.ok(Math.abs(after.totals.cost - before.totals.cost) < 1e-8);
+      assert.equal(JSON.parse((await request(reader, '/api/settings')).body).powerProfiles, undefined);
+    });
+  });
+  it('比較メモをローカルへ保存し、閲覧口にはメモも条件も返さない', async () => {
+    await withServer('today', async (port, _fixture, reader) => {
+      const day = formatDateInput(Date.now() - 86400000);
+      const periods = { beforeFrom: day, beforeTo: day, afterFrom: day, afterTo: day };
+      const url = '/api/experiments';
+      const input = { method: 'POST', body: JSON.stringify({ periods, note: 'TEST-LOCAL-MEMO' }) };
+      assert.equal((await request(reader, url, input)).statusCode, 403);
+      assert.equal((await request(port, url, { ...input, noAuth: true })).statusCode, 403);
+      const saved = await request(port, url, input);
+      assert.equal(saved.statusCode, 201);
+      const { id, result, profiles } = JSON.parse(saved.body);
+      assert.deepEqual(result.before, result.after);
+      assert.equal(profiles.length, 1);
+      assert.match((await request(port, url)).body, /TEST-LOCAL-MEMO/);
+      assert.doesNotMatch((await request(reader, url)).body, /TEST-LOCAL-MEMO/);
+      assert.equal((await request(port, `${url}/remove`, { method: 'POST', body: JSON.stringify({ id }) })).statusCode, 200);
+      assert.deepEqual(JSON.parse((await request(port, url)).body).experiments, []);
     });
   });
 });

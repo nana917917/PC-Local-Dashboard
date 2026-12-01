@@ -451,9 +451,17 @@ Promise.all([loadDrives(), loadSavedScans().then(loadLastResult)]).catch((error)
 setInterval(() => { if (!document.hidden) json('/api/status').catch(() => {}); }, 60000);
 
 // Let the parent page own scrolling while the result grows or filters change.
-if (document.body.classList.contains('embedded') && document.referrer) {
-  const parentOrigin = new URL(document.referrer).origin;
-  new ResizeObserver(() => {
-    window.parent.postMessage({ type: 'storage-height', height: Math.ceil(document.querySelector('.shell').getBoundingClientRect().height) }, parentOrigin);
-  }).observe(document.querySelector('.shell'));
+if (document.body.classList.contains('embedded')) {
+  window.addEventListener('message', function connect(event) {
+    if (event.source !== window.parent || event.data?.type !== 'dashboard-storage-init'
+        || !/^http:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?$/.test(event.origin)) return;
+    window.removeEventListener('message', connect);
+    const shell = document.querySelector('.shell');
+    const sendHeight = () => window.parent.postMessage({
+      type: 'storage-height',
+      height: Math.ceil(shell.getBoundingClientRect().height),
+    }, event.origin);
+    sendHeight();
+    new ResizeObserver(sendHeight).observe(shell);
+  });
 }

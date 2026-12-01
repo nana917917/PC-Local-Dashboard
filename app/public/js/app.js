@@ -46,7 +46,7 @@ function connectionError(error) {
   byId('currentWatts').innerHTML = '--<small>W</small>';
   byId('homeCpu').textContent = '--'; byId('homeGpu').textContent = '--';
   byId('currentDetail').textContent = state.lastReceivedAt ? `最終取得 ${dateTime(state.lastReceivedAt)}` : 'まだ取得できていません';
-  helpers.setStatus('PC停止・スリープ・ネットワーク・サーバー停止の可能性があります。30秒後に再確認します。', 'error');
+  helpers.setStatus('PCに接続できません。30秒後に再試行します。', 'error');
 }
 
 const helpers = {
@@ -57,7 +57,7 @@ const helpers = {
   },
   renderWarnings(warnings) {
     const host = byId('warningList');
-    const items = (warnings || []).slice(0, 6);
+    const items = (warnings || []).filter((warning) => warning.level !== 'info').slice(0, 3);
     host.innerHTML = items.map((warning) => `<p class="${warning.level === 'info' ? 'info' : ''}">${escapeHtml(warning.text)}</p>`).join('');
     host.hidden = items.length === 0;
   },
@@ -95,6 +95,7 @@ const helpers = {
       sessions: [loadSessions, loadActivity],
       system: [loadSystem],
       storage: [storageView.loadStatus],
+      analysis: [analysisView.open],
     };
     await Promise.all(loaders[state.view].map((load) => load()));
   },
@@ -109,14 +110,17 @@ function setOverallStatus(data) {
   if (current.watts == null) {
     helpers.setStatus('現在の電力を取得できていません。WattSealの動作を確認してください。', 'stale');
   } else if (current.reason === 'fresh') {
-    helpers.setStatus('WattSealが記録中・データはこのPC内だけに保存しています。', 'ok');
+    helpers.setStatus('WattSealで記録中', 'ok');
   } else {
     helpers.setStatus('古い記録をもとに表示しています（現在値ではありません）。', 'stale');
   }
 }
 
 const homeView = createHomeView(state, helpers);
-const historyView = createHistoryView(state);
+const historyView = createHistoryView(state, (start, end) => {
+  analysisView.inspect(start, end);
+  selectView('analysis');
+});
 const sessionsView = createSessionsView(state);
 const systemView = createSystemView(state);
 const storageView = createStorageView(state);
@@ -208,7 +212,7 @@ async function loadActivity() {
 // ---------------------------------------------------------------- views
 
 function selectView(view) {
-  if (!['home', 'history', 'sessions', 'system', 'storage'].includes(view)) view = 'home';
+  if (!['home', 'history', 'sessions', 'system', 'storage', 'analysis'].includes(view)) view = 'home';
   state.view = view;
   state.loadToken += 1;
   cancelRequests();
@@ -235,6 +239,7 @@ function selectView(view) {
   if (view === 'sessions' || view === 'home') { loadActivity(); state.timers.activity = setInterval(loadActivity, 120000); }
   if (view === 'home') { loadSystem(); state.timers.system = setInterval(loadSystem, 5000); }
   if (view === 'system') { loadSystem(); state.timers.system = setInterval(loadSystem, 5000); }
+  if (view === 'analysis') analysisView.open();
   if (view === 'storage') {
     storageView.open();
     storageView.loadStatus();
@@ -352,10 +357,9 @@ window.addEventListener('resize', () => {
   if (state.summary) homeView.renderSummary(state.summary);
   if (state.realtime && state.view === 'home') homeView.renderRealtime(state.realtime);
   if (state.history) historyView.render(state.history);
-  if (state.view === 'system') {
-    if (state.system) systemView.render(state.system);
-    analysisView.draw();
-  }
+  if (state.system && state.view === 'system') systemView.render(state.system);
+  if (state.view === 'analysis') analysisView.draw();
+  if (state.view === 'storage') storageView.drawTrend();
 });
 
 document.addEventListener('visibilitychange', () => {

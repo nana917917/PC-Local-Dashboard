@@ -6,6 +6,7 @@ const byId = (id) => document.getElementById(id);
 const charts = [
   { title: '推定電力', unit: ' W', series: [{ key: 'watts', label: '平均', color: '#4aa8ff' }, { key: 'peakWatts', label: '最大', color: '#ffb65b' }] },
   { title: '使用率', unit: '%', minimumMax: 100, series: [{ key: 'cpu', label: 'CPU', color: '#4aa8ff' }, { key: 'gpu', label: 'GPU', color: '#56e0a0' }, { key: 'ram', label: 'RAM', color: '#ffb65b' }] },
+  { title: '部品電力（内部センサー）', unit: ' W', series: [{ key: 'cpuWatts', label: 'CPU電力', color: '#4aa8ff' }, { key: 'gpuWatts', label: 'GPU電力', color: '#56e0a0' }] },
   { title: '通信速度', unit: ' MB/s', series: [{ key: 'receive', label: '受信', color: '#4aa8ff' }, { key: 'send', label: '送信', color: '#56e0a0' }] },
   { title: 'ディスク転送速度', unit: ' MB/s', series: [{ key: 'read', label: '読込', color: '#4aa8ff' }, { key: 'write', label: '書込', color: '#ffb65b' }] },
 ];
@@ -16,7 +17,6 @@ function dateInput(timestamp) {
 }
 
 export function createAnalysisView(state) {
-  const panel = byId('analysisPanel');
   const form = byId('analysisForm');
   const cursor = byId('analysisCursor');
   const result = byId('analysisResult');
@@ -26,6 +26,7 @@ export function createAnalysisView(state) {
   const chartList = byId('analysisCharts');
   let data = null;
   let request = 0;
+  let focusStamp = null;
   const views = charts.map((chart) => {
     const section = document.createElement('section');
     section.innerHTML = `<h3>${chart.title}</h3><div class="chart-wrap"><canvas height="155" role="img" aria-label="${chart.title}の推移"></canvas><div class="chart-crosshair hidden"></div><p class="analysis-empty" hidden>この時間帯の記録なし</p></div>`;
@@ -63,7 +64,7 @@ export function createAnalysisView(state) {
   }
 
   function draw() {
-    if (!data || result.hidden || !panel.open || state.view !== 'system') return;
+    if (!data || result.hidden || state.view !== 'analysis') return;
     for (const view of views) {
       const { chart } = view;
       view.canvas.hidden = false;
@@ -80,15 +81,35 @@ export function createAnalysisView(state) {
     selectPoint(Number(cursor.value));
   }
 
-  panel.addEventListener('toggle', () => {
-    if (!panel.open) return;
-    if (!byId('analysisEnd').value) {
-      const end = Date.now();
-      byId('analysisStart').value = dateInput(end - 3 * 3600000);
-      byId('analysisEnd').value = dateInput(end);
-      form.requestSubmit();
-    } else draw();
-  });
+  function preset(minutes) {
+    const end = Date.now();
+    byId('analysisStart').value = dateInput(end - minutes * 60000);
+    byId('analysisEnd').value = dateInput(end);
+    for (const button of form.querySelectorAll('[data-analysis-minutes]')) {
+      button.classList.toggle('active', Number(button.dataset.analysisMinutes) === minutes);
+    }
+    form.requestSubmit();
+  }
+  for (const button of form.querySelectorAll('[data-analysis-minutes]')) {
+    button.addEventListener('click', () => preset(Number(button.dataset.analysisMinutes)));
+  }
+  for (const id of ['analysisStart', 'analysisEnd']) {
+    byId(id).addEventListener('change', () => form.querySelector('[data-analysis-minutes].active')?.classList.remove('active'));
+  }
+
+  function open() {
+    if (!byId('analysisEnd').value) preset(180);
+    else if (data) draw();
+    else form.requestSubmit();
+  }
+
+  function inspect(start, end) {
+    focusStamp = start;
+    data = null;
+    byId('analysisStart').value = dateInput(start - 5 * 60000);
+    byId('analysisEnd').value = dateInput(Math.min(Date.now(), end + 5 * 60000));
+    form.querySelector('[data-analysis-minutes].active')?.classList.remove('active');
+  }
   cursor.addEventListener('input', () => selectPoint(Number(cursor.value)));
 
   form.addEventListener('submit', async (event) => {
@@ -115,6 +136,10 @@ export function createAnalysisView(state) {
       byId('analysisValues').hidden = latest < 0;
       eventButton.hidden = !state.access?.canWrite;
       draw();
+      if (focusStamp != null) {
+        selectStamp(focusStamp);
+        focusStamp = null;
+      }
     } catch (error) {
       if (current !== request) return;
       status.textContent = error.name === 'AbortError' ? '表示を押すと集計を再開できます。' : error.message;
@@ -143,5 +168,5 @@ export function createAnalysisView(state) {
     const button = event.target.closest('[data-stamp]');
     if (button) selectStamp(Number(button.dataset.stamp));
   });
-  return { draw };
+  return { draw, open, inspect };
 }

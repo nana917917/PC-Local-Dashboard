@@ -5,7 +5,6 @@
 // 「分解能が粗い」ことを結果に含めて画面で明示する。
 
 const {
-  UJ_PER_KWH,
   aggregatedExpression,
   energyExpression,
   hasTable,
@@ -13,7 +12,8 @@ const {
   periodSecondsExpression,
   wattsExpression,
 } = require('./db');
-const { applyAdjustments, adjustedWatts, adjustedWattsExpression, categoryFor, idleThreshold, processSampleFilter, processWindow } = require('./aggregate');
+const { adjustedWattsExpression, categoryFor, idleThreshold, processSampleFilter, processWindow } = require('./aggregate');
+const { sqlPowerTerms } = require('./power-profiles');
 
 const BUCKET_MS = 5 * 60000;
 const MAX_SESSIONS = 12;
@@ -26,18 +26,24 @@ function readSessionBuckets(db, since, config) {
   const clipped = `MIN(${seconds}, ($now - t.timestamp) / 1000.0)`;
   const aggregated = aggregatedExpression(db, 'd', 't');
   const threshold = idleThreshold(config);
+  const now = Date.now();
+  const bounds = { start: since, end: now };
+  const adjusted = adjustedWattsExpression(watts, config, bounds);
+  const { scale, base, monitor, rate } = sqlPowerTerms(config, bounds);
+  const wattSeconds = `((${energy}) * ${scale} / 1000000.0 / ${seconds} + ${base} + ${monitor}) * ${clipped}`;
   return db.prepare(`
     SELECT CAST(t.timestamp / ${BUCKET_MS} AS INTEGER) * ${BUCKET_MS} AS bucket,
            COUNT(*) AS samples,
-           COALESCE(SUM(${energy} * (${clipped} / ${seconds})), 0) AS energy_uj,
+           SUM(${wattSeconds}) / 3600000.0 AS kwh,
+           SUM(${wattSeconds} * ${rate}) / 3600000.0 AS cost,
            COALESCE(SUM(${clipped}), 0) AS active_seconds,
-           SUM(CASE WHEN ${adjustedWattsExpression(watts, config)} <= $threshold THEN ${clipped} ELSE 0 END) AS idle_seconds,
-           MAX(${watts}) AS max_watts,
+           SUM(CASE WHEN ${adjusted} <= $threshold THEN ${clipped} ELSE 0 END) AS idle_seconds,
+           MAX(${adjusted}) AS max_watts,
            MIN(t.timestamp) AS first_ts,
            MAX(MIN(t.timestamp + ${seconds} * 1000, $now)) AS last_ts
       FROM timestamp t JOIN total_data d ON d.timestamp_id = t.id
      WHERE t.timestamp >= $since AND t.timestamp < $now AND NOT (${aggregated}) AND ${watts} IS NOT NULL
-     GROUP BY bucket ORDER BY bucket`).all({ $threshold: threshold, $now: Date.now(), $since: since });
+     GROUP BY bucket ORDER BY bucket`).all({ $threshold: threshold, $now: now, $since: since });
 }
 
 function sessionApps(db, start, end, config) {
@@ -65,7 +71,7 @@ function sessionApps(db, start, end, config) {
   });
 }
 
-function buildSessions(rows, config, options = {}) {
+function buildSessions(rows, options = {}) {
   const sessions = [];
   let current = null;
   for (const row of rows) {
@@ -81,7 +87,8 @@ function buildSessions(rows, config, options = {}) {
         end: Number(row.last_ts || stamp),
         lastBucket: stamp,
         lastSampleSeconds: activeSeconds,
-        energyUj: 0,
+        kwh: 0,
+        cost: 0,
         activeSeconds: 0,
         idleSeconds: 0,
         maxWatts: null,
@@ -91,7 +98,8 @@ function buildSessions(rows, config, options = {}) {
     current.end = Number(row.last_ts || stamp);
     current.lastBucket = stamp;
     current.lastSampleSeconds = activeSeconds;
-    current.energyUj += Number(row.energy_uj || 0);
+    current.kwh += Number(row.kwh || 0);
+    current.cost += Number(row.cost || 0);
     current.activeSeconds += activeSeconds;
     current.idleSeconds += Number(row.idle_seconds || 0);
     current.samples += Number(row.samples || 0);
@@ -105,7 +113,6 @@ function buildSessions(rows, config, options = {}) {
     .sort((a, b) => b.start - a.start)
     .slice(0, options.maxSessions || MAX_SESSIONS)
     .map((session) => {
-      const totals = applyAdjustments(session.energyUj / UJ_PER_KWH, session.activeSeconds, config);
       const durationSeconds = Math.max(0, (session.end - session.start) / 1000);
       return {
         start: session.start,
@@ -114,10 +121,10 @@ function buildSessions(rows, config, options = {}) {
         activeSeconds: session.activeSeconds,
         idleSeconds: session.idleSeconds,
         activeRatio: durationSeconds > 0 ? Math.min(100, session.activeSeconds / durationSeconds * 100) : 100,
-        kwh: totals.adjustedKwh,
-        cost: totals.cost,
-        averageWatts: totals.averageWatts,
-        maxWatts: session.maxWatts == null ? null : adjustedWatts(session.maxWatts, config),
+        kwh: session.kwh,
+        cost: session.cost,
+        averageWatts: session.activeSeconds ? session.kwh * 3600000 / session.activeSeconds : null,
+        maxWatts: session.maxWatts,
         samples: session.samples,
         status: now - session.end < 10 * 60000 ? 'recording' : 'closed',
         resolution: 'second',
@@ -132,7 +139,7 @@ function recentSessions(db, config, options = {}) {
   }
   const since = options.since || Date.now() - 30 * 86400000;
   const rows = readSessionBuckets(db, since, config);
-  const sessions = buildSessions(rows, config, options);
+  const sessions = buildSessions(rows, options);
   const withApps = sessions.slice(0, options.detailSessions || 5).map((session) => {
     const apps = sessionApps(db, session.start, session.end, config);
     return {

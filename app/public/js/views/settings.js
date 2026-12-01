@@ -4,12 +4,28 @@ import { getJson, postJson, query } from '../api.js';
 import { bytes, dateTime, escapeHtml, integer } from '../format.js';
 
 const byId = (id) => document.getElementById(id);
-const CALC_FIELDS = ['electricityRate', 'sensorFactor', 'wallCalibration', 'baseWatts', 'monitorWatts', 'monthlyBudget'];
+const CALC_FIELDS = ['electricityRate', 'sensorFactor', 'wallCalibration', 'baseWatts', 'monitorWatts', 'monthlyBudget',
+  'offPeakFrom', 'offPeakTo', 'offPeakRate'];
 const DISPLAY_FIELDS = ['defaultRange', 'displayUnit', 'updateIntervalSeconds', 'thresholdWatts', 'idleWatts'];
 
 export function createSettingsView(state, helpers) {
   let access = null;
   let logKind = 'normal';
+
+  byId('calculateCalibration').addEventListener('click', () => {
+    const sensor = Number(byId('calibrationSensor').value);
+    const wall = Number(byId('calibrationWall').value);
+    const factor = Number(byId('sensorFactor').value);
+    const fixed = Number(byId('baseWatts').value) + Number(byId('monitorWatts').value);
+    const coeff = (wall - fixed) / (sensor * factor);
+    const status = byId('calibrationStatus');
+    if (sensor <= 0 || wall <= 0 || factor <= 0 || !Number.isFinite(coeff) || coeff < .5 || coeff > 2) {
+      status.textContent = '実測値・WattSeal値・固定Wを確認してください。係数の範囲は0.50〜2.00です。';
+      return;
+    }
+    byId('wallCalibration').value = coeff.toFixed(2);
+    status.textContent = `係数 ${coeff.toFixed(2)} を入力しました。保存すると次の正時から反映します。`;
+  });
 
   async function open() {
     try {
@@ -34,6 +50,11 @@ export function createSettingsView(state, helpers) {
     for (const key of [...CALC_FIELDS, ...DISPLAY_FIELDS]) {
       if (byId(key)) byId(key).value = config[key] ?? '';
     }
+    byId('powerProfileHistory').innerHTML = (config.powerProfiles || []).slice(-12).reverse().map((profile) =>
+      `<p>${profile.effectiveAt ? dateTime(profile.effectiveAt) : '初期条件'}${profile.effectiveAt > Date.now() ? '（適用予定）' : ''} ·
+        ${profile.electricityRate}円/kWh · 倍率 ${profile.sensorFactor} · 校正 ${profile.wallCalibration} · 固定 ${profile.baseWatts + profile.monitorWatts} W
+        ${profile.offPeakRate == null ? '' : ` · ${profile.offPeakFrom}時〜${profile.offPeakTo}時 ${profile.offPeakRate}円/kWh`}</p>`).join('')
+      || '<p>単価・校正条件の変更履歴はまだありません。</p>';
     byId('gameKeywords').value = (config.gameKeywords || []).join(', ');
     byId('appCategoryMap').value = Object.entries(config.appCategoryMap || {})
       .map(([name, category]) => `${name} = ${category}`)
@@ -113,6 +134,14 @@ export function createSettingsView(state, helpers) {
     if (!access?.canWrite) return;
     const payload = {};
     for (const key of CALC_FIELDS) payload[key] = byId(key).value;
+    const offPeak = [payload.offPeakFrom, payload.offPeakTo, payload.offPeakRate];
+    if (offPeak.some((value) => value !== '') && (offPeak.some((value) => value === '') || payload.offPeakFrom === payload.offPeakTo)) {
+      helpers.setStatus('時間帯別単価には異なる開始・終了時刻と単価を入力してください。', 'error');
+      byId('offPeakFrom').setCustomValidity('開始・終了時刻と単価を確認してください。');
+      byId('offPeakFrom').reportValidity();
+      byId('offPeakFrom').setCustomValidity('');
+      return;
+    }
     for (const key of DISPLAY_FIELDS) payload[key] = byId(key).value;
     payload.gameKeywords = byId('gameKeywords').value;
     payload.appCategoryMap = byId('appCategoryMap').value;
@@ -124,7 +153,7 @@ export function createSettingsView(state, helpers) {
     const result = await postJson('/api/settings', payload);
     state.config = result;
     byId('settingsDialog').close();
-    helpers.setStatus('設定を保存しました。再計算しています…', 'ok');
+    helpers.setStatus('設定を保存しました。', 'ok');
     await helpers.refreshAll();
     if (result.restartRequired) {
       helpers.setStatus('接続設定を反映するため再起動しています…', 'stale');
