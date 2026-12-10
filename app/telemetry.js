@@ -3,12 +3,11 @@
 const fs = require('node:fs');
 const net = require('node:net');
 const path = require('node:path');
-const { createHash } = require('node:crypto');
 const { createConfigStore } = require('./lib/config');
 const { formatDateInput } = require('./lib/time');
 const { createDatabase } = require('./lib/db');
-const { archivePreviousDay } = require('./lib/telemetry-analysis');
-const { FLAGS, telemetryPath, openTelemetry, observation, latest, createActivityWriter } = require('./lib/telemetry-store');
+const { archivePreviousDay, nextUsageArchive } = require('./lib/telemetry-analysis');
+const { FLAGS, telemetryPath, recorderPipe, openTelemetry, observation, latest, createActivityWriter } = require('./lib/telemetry-store');
 const probes = require('./lib/telemetry-probes');
 
 function startTasks({ db, store, services = probes, now = Date.now, onDisabled = () => {}, archiveUsage }) {
@@ -18,7 +17,7 @@ function startTasks({ db, store, services = probes, now = Date.now, onDisabled =
     { flag: 'activityTracking', ms: 5000, run: input.sample, store: (stamp, value) => recent.observe(stamp, value) },
     { flag: 'networkTracking', kind: 'latency', ms: 60000, interval: 'pingIntervalSeconds', run: async () => {
       const value = await (services.runLatencyMonitor || services.runLatencyCheck)();
-      return value.available ? { router: value.router, external: value.external } : null;
+      return value.available ? { router: value.router, external: value.external, samples: value.samples } : null;
     } },
     { flag: 'wifiTracking', kind: 'wifi', ms: 120000, interval: 'wifiIntervalSeconds', run: services.wifiSnapshot },
     { flag: 'sensorTracking', kind: 'sensors', ms: 60000, interval: 'sensorIntervalSeconds', run: services.sensorSnapshot },
@@ -29,19 +28,23 @@ function startTasks({ db, store, services = probes, now = Date.now, onDisabled =
     } },
     { flag: 'inventoryTracking', kind: 'inventory', ms: 21600000, changesOnly: true, run: services.inventorySnapshot },
   ];
-  if (archiveUsage) tasks.push({ flag: 'activityTracking', kind: 'usageDaily', ms: 3600000, daily: true,
-    run: () => { recent.flush(); return archiveUsage(); } });
+  if (archiveUsage) tasks.push({ flag: 'activityTracking', kind: 'usageDaily', ms: 3600000,
+    run: () => { recent.flush(); archiveUsage(); } });
   const due = new Map();
   const busy = new Set();
   let slowBusy = false;
   const last = new Map(tasks.filter((entry) => entry.kind).map(({ kind }) => [kind, latest(db, kind)]));
   let disabledTicks = 0;
   let stopped = false;
+  let lastTick = null;
+  const intervals = new Map();
 
   function tick() {
     if (stopped) return [];
     const config = store.load();
     const stamp = now();
+    if (lastTick != null && stamp < lastTick) due.clear();
+    lastTick = stamp;
     if (!config.activityTracking) {
       input.close();
       recent.observe(stamp, null);
@@ -55,9 +58,11 @@ function startTasks({ db, store, services = probes, now = Date.now, onDisabled =
     const jobs = [];
     for (const task of tasks) {
       const key = task.kind || task.flag;
+      const interval = task.interval && Number.isFinite(config[task.interval]) ? config[task.interval] * 1000 : task.ms;
+      if (intervals.get(key) !== interval || !config[task.flag]) due.delete(key);
+      intervals.set(key, interval);
       if (!config[task.flag] || busy.has(key) || (task.kind && slowBusy) || stamp < (due.get(key) || 0)) continue;
       const prior = last.get(task.kind);
-      const interval = task.interval && Number.isFinite(config[task.interval]) ? config[task.interval] * 1000 : task.ms;
       due.set(key, stamp + interval);
       if (task.daily && prior && formatDateInput(prior.stamp) === day) continue;
       if (task.kind && prior && stamp > prior.stamp && stamp - prior.stamp < interval) {
@@ -101,11 +106,10 @@ async function main() {
   const configPath = path.resolve(process.env.PC_POWER_CONFIG || path.join(__dirname, 'config.json'));
   const store = createConfigStore(configPath);
   if (!FLAGS.some((flag) => store.load()[flag])) return;
-  const lease = createHash('sha256').update(configPath.toLowerCase()).digest('hex').slice(0, 24);
   const singleton = net.createServer((socket) => socket.destroy());
   const owned = await new Promise((resolve, reject) => {
     singleton.once('error', (error) => error.code === 'EADDRINUSE' ? resolve(false) : reject(error));
-    singleton.listen(`\\\\.\\pipe\\pc-local-dashboard-${lease}`, () => resolve(true));
+    singleton.listen(recorderPipe(configPath), () => resolve(true));
   });
   if (!owned) return;
   const pidPath = path.join(path.dirname(configPath), 'telemetry.pid');
@@ -130,8 +134,11 @@ async function main() {
     }
   }
   function archiveUsage() {
-    const merge = (powerDb) => archivePreviousDay(powerDb, db, Date.now(), store.load());
-    return power.exists() ? power.withDatabase(merge) : merge(null);
+    const archiveAt = nextUsageArchive(db, Date.now());
+    if (archiveAt == null) return;
+    const merge = (powerDb) => archivePreviousDay(powerDb, db, archiveAt, store.load());
+    const report = power.exists() ? power.withDatabase(merge) : merge(null);
+    if (report) observation(db, 'usageDaily', archiveAt, report);
   }
   process.once('SIGINT', stop);
   process.once('SIGTERM', stop);

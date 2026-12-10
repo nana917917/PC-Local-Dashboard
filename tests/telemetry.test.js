@@ -5,7 +5,7 @@ const { test } = require('node:test');
 const { DatabaseSync } = require('node:sqlite');
 const { MODERN_SCHEMA, insertSample } = require('./fixtures');
 const { openTelemetry, createActivityWriter, readActivity, observation, readObservations, prune } = require('../app/lib/telemetry-store');
-const { usageReport, analysisObservations, driveHistory, archivePreviousDay, usageHistory } = require('../app/lib/telemetry-analysis');
+const { usageReport, analysisObservations, driveHistory, archivePreviousDay, usageHistory, nextUsageArchive } = require('../app/lib/telemetry-analysis');
 const { parseWifi } = require('../app/lib/telemetry-probes');
 const { startTasks } = require('../app/telemetry');
 const { normalizeConfig } = require('../app/lib/config');
@@ -15,6 +15,18 @@ const t0 = 1796200000000;
 const active = { state: 'active', app: 'fictional-editor.exe' };
 const away = { state: 'away', app: null };
 const locked = { state: 'locked', app: null };
+
+test('集計済みの日と記録のない日を飛ばして、欠けた日だけを再集計する', () => {
+  const db = openTelemetry(':memory:', true);
+  const now = new Date(2026, 11, 10, 10).getTime();
+  const start = new Date(2026, 11, 7).getTime();
+  const end = new Date(2026, 11, 8).getTime();
+  db.prepare('INSERT INTO activity VALUES (?, ?, ?, ?)').run(start + 5000, start + 10000, 'away', null);
+  assert.equal(nextUsageArchive(db, now), end + 60000);
+  observation(db, 'usageDaily', end + 60000, { day: '2026-12-07' });
+  assert.equal(nextUsageArchive(db, now), null);
+  db.close();
+});
 
 test('記録間隔は安全な範囲で保存し、最新の取得状態だけを保持する', () => {
   const settings = normalizeConfig({ pingIntervalSeconds: 30, sensorIntervalSeconds: 15, wifiIntervalSeconds: 300 });

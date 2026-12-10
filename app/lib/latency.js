@@ -58,7 +58,9 @@ async function collect(count = 8) {
   const output = await execFileText('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { timeout: 14000 });
   if (!output) return { available: false };
   const raw = JSON.parse(output);
-  return { available: true, router: summarizeLatency(raw.router), external: summarizeLatency(raw.external) };
+  const result = { available: true, router: summarizeLatency(raw.router), external: summarizeLatency(raw.external) };
+  if (count === 2) result.samples = { router: raw.router, external: raw.external };
+  return result;
 }
 
 module.exports = { runLatencyCheck, runLatencyMonitor, summarizeLatency };

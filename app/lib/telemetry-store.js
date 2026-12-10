@@ -2,6 +2,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { createHash } = require('node:crypto');
 const { DatabaseSync } = require('node:sqlite');
 
 const DAY = 86400000;
@@ -11,6 +12,11 @@ const ACTIVITY_LIMIT = 35000;
 
 function telemetryPath(configPath) {
   return path.join(path.dirname(configPath), 'telemetry.db');
+}
+
+function recorderPipe(configPath) {
+  const lease = createHash('sha256').update(path.resolve(configPath).toLowerCase()).digest('hex').slice(0, 24);
+  return `\\\\.\\pipe\\pc-local-dashboard-${lease}`;
 }
 
 function openTelemetry(file, write = false) {
@@ -111,4 +117,4 @@ function prune(db, now) {
   }
 }
 
-module.exports = { DAY, FLAGS, telemetryPath, openTelemetry, observation, latest, readObservations, readActivity, createActivityWriter, prune };
+module.exports = { DAY, FLAGS, telemetryPath, recorderPipe, openTelemetry, observation, latest, readObservations, readActivity, createActivityWriter, prune };

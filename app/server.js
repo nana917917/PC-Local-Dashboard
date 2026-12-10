@@ -4,10 +4,12 @@
 // 設定した場合だけ同一LANへ公開する（LAN側は読み取り専用）。
 
 const http = require('node:http');
+const net = require('node:net');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { randomBytes, timingSafeEqual } = require('node:crypto');
+const { backup: sqliteBackup } = require('node:sqlite');
 const { publicData } = require('./lib/public-data');
 const { execFile, spawn } = require('node:child_process');
 
@@ -26,7 +28,7 @@ const { readAnalysis, readWindowsEvents } = require('./lib/analysis');
 const { profileAt, rateAt } = require('./lib/power-profiles');
 const { oneSecondStatistics, idleReference } = require('./lib/power-statistics');
 const { createJournal } = require('./lib/journal');
-const { FLAGS, DAY, telemetryPath, openTelemetry, latest } = require('./lib/telemetry-store');
+const { FLAGS, DAY, telemetryPath, recorderPipe, openTelemetry, latest } = require('./lib/telemetry-store');
 const { usageReport, analysisObservations, driveHistory, recordingStatus, recordingAttempts, usageHistory: recordedUsageHistory } = require('./lib/telemetry-analysis');
 const { runLatencyCheck } = require('./lib/latency');
 const { buildCsv, buildJson, createDatabaseBackup, deleteRange, temporaryBackupPath } = require('./lib/export');
@@ -50,7 +52,7 @@ const STORAGE_PORT = Number(process.env.PC_STORAGE_PORT || 17892);
 // Tailscale Serve は必ずこの読取専用口へ向ける。本体APIとは別のHTTPサーバーで、
 // loopback 経由でも権限を LAN として固定する。
 const READ_ONLY_PORT = Number(process.env.PC_POWER_READONLY_PORT || 17893);
-const APP_VERSION = '0.14.0-rc.4';
+const APP_VERSION = '0.14.0-rc.5';
 // 既定は「ブラウザーを閉じて約10分」。PC_POWER_IDLE_MSは動作確認用の上書き（通常は使わない）。
 const IDLE_EXIT_MS = Number(process.env.PC_POWER_IDLE_MS || 10 * 60 * 1000);
 
@@ -80,6 +82,17 @@ function withTelemetry(read) {
 }
 
 let recorderAttemptAt = 0;
+function recorderRunning() {
+  if (process.platform !== 'win32') return Promise.resolve(false);
+  return new Promise((resolve) => {
+    const socket = net.createConnection(recorderPipe(CONFIG_PATH));
+    const finish = (running) => { socket.destroy(); resolve(running); };
+    socket.once('connect', () => finish(true));
+    socket.once('error', () => finish(false));
+    socket.setTimeout(500, () => finish(false));
+  });
+}
+
 function ensureRecorder(config) {
   if (process.platform !== 'win32' || !FLAGS.some((flag) => config[flag]) || Date.now() - recorderAttemptAt < 1000) return;
   recorderAttemptAt = Date.now();
@@ -333,16 +346,16 @@ function resolvePeriod(params, config) {
   return { key, bounds, granularity, bucketSeconds, recorded };
 }
 
-function periodReport(params, config) {
+function periodReport(params, config, home = false) {
   const period = resolvePeriod(params, config);
-  const cacheKey = `${period.key}:${period.bounds.start}:${Math.floor(period.bounds.end / 15000)}:${period.granularity}:${configSignature(config)}`;
+  const cacheKey = `${home}:${period.key}:${period.bounds.start}:${Math.floor(period.bounds.end / 15000)}:${period.granularity}:${configSignature(config)}`;
   return reportCache.get(cacheKey, () => withDb((db) => {
     const { totals, buckets, truncated } = periodTotals(db, period.bounds, period.granularity, period.bucketSeconds, config);
     const comparisons = comparisonBounds(period.key, period.bounds, {});
     const previous = comparisons.previous
       ? { ...comparisons.previous, ...periodTotals(db, comparisons.previous, period.granularity, period.bucketSeconds, config) }
       : null;
-    const yearAgo = comparisons.yearAgo
+    const yearAgo = !home && comparisons.yearAgo
       ? { ...comparisons.yearAgo, ...periodTotals(db, comparisons.yearAgo, period.granularity, period.bucketSeconds, config) }
       : null;
     const comparison = compareTotals(totals, previous, {
@@ -350,7 +363,7 @@ function periodReport(params, config) {
       lengthMismatch: Boolean(comparisons.previous?.differentLength),
     });
     const yearAgoComparison = compareTotals(totals, yearAgo, { label: comparisons.yearAgo?.label || '前年同期間' });
-    const gaps = gapsInRange(db, period.bounds);
+    const gaps = home ? [] : gapsInRange(db, period.bounds);
     const qualification = (period.recorded.first != null && period.bounds.start < period.recorded.first)
       ? { reason: 'before-first-record', note: '記録開始前の期間を含んでいます。記録がある範囲だけを集計しています。' }
       : null;
@@ -418,21 +431,21 @@ function dataStatePayload(config, report) {
   };
 }
 
-function quickStatsPayload(config) {
+function quickStatsPayload(config, home = false) {
   const now = new Date();
-  return heavyCache.get(`quick:${Math.floor(now.getTime() / 30000)}:${configSignature(config)}`, () => withDb((db) => {
+  return heavyCache.get(`quick:${home}:${Math.floor(now.getTime() / 30000)}:${configSignature(config)}`, () => withDb((db) => {
     const sessionBounds = safeRange('session', { uptimeSeconds: os.uptime() });
-    const sessionTotals = periodTotals(db, sessionBounds, 'hour', 3600, config).totals;
+    const sessionTotals = home ? null : periodTotals(db, sessionBounds, 'hour', 3600, config).totals;
     const monthBounds = { start: localStartOfMonth(now), end: now.getTime() };
     const monthTotals = periodTotals(db, monthBounds, 'day', 86400, config).totals;
-    const todayTotals = periodTotals(db, { start: new Date(now).setHours(0, 0, 0, 0), end: now.getTime() }, 'hour', 3600, config).totals;
+    const todayTotals = home ? null : periodTotals(db, { start: new Date(now).setHours(0, 0, 0, 0), end: now.getTime() }, 'hour', 3600, config).totals;
     const dayProgress = (now.getHours() * 3600 + now.getMinutes() * 60 + now.getSeconds()) / 86400;
     const elapsedDays = Math.max(0.5, now.getDate() - 1 + dayProgress);
     const daysInMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
     const factor = daysInMonth / elapsedDays;
     const monthKwh = Number(monthTotals.kwh || 0);
     return {
-      currentSession: { ...sessionTotals, adjustedKwh: sessionTotals.kwh },
+      currentSession: sessionTotals && { ...sessionTotals, adjustedKwh: sessionTotals.kwh },
       today: todayTotals,
       monthToDate: { ...monthTotals, adjustedKwh: monthKwh },
       monthProjection: monthTotals.activeSeconds >= 3 * 3600 && elapsedDays >= 2 ? {
@@ -472,19 +485,20 @@ function comparisonHistory(report) {
 }
 
 function summaryPayload(params, config) {
-  const report = periodReport(params, config);
+  const home = params.get('home') === '1' && params.get('light') === '1' && params.get('range') === 'today';
+  const report = periodReport(params, config, home);
   const state = dataStatePayload(config, report);
   const light = params.get('light') === '1';
   const history = light ? [] : legacyHistory(report.buckets);
-  const cacheKey = `breakdown:${report.key}:${new Date(report.bounds.start).toDateString()}:${report.bounds.end - report.bounds.end % 600000}:${configSignature(config)}`;
+  const cacheKey = `breakdown:${home}:${light}:${report.key}:${report.bounds.start}:${report.bounds.end - report.bounds.end % 600000}:${configSignature(config)}`;
   const extras = heavyCache.get(cacheKey, () => withDb((db) => ({
     applications: applicationBreakdown(db, report.bounds, config, report.totals),
-    components: componentBreakdown(db, report.bounds, config, report.totals),
+    components: home ? { items: [], note: null } : componentBreakdown(db, report.bounds, config, report.totals),
     sessions: light ? { sessions: [], note: null } : recentSessions(db, config, { maxSessions: 12, detailSessions: 2, since: Date.now() - 30 * DAY_MS }),
-    database: databaseSummary(db),
-    hourlyProfile: hourlyProfile(db, report.bounds, config),
+    database: home ? null : databaseSummary(db),
+    hourlyProfile: home ? [] : hourlyProfile(db, report.bounds, config),
   }))).value;
-  const quickStats = quickStatsPayload(config);
+  const quickStats = quickStatsPayload(config, home);
   const peakBucket = report.totals.peakCostBucket;
   const runningCostPerHour = state.current.watts == null ? null : state.current.watts / 1000 * rateAt(config, Date.now());
   const previousForCompat = report.previous ? { ...report.previous.totals, adjustedKwh: report.previous.totals.kwh } : null;
@@ -1067,7 +1081,7 @@ function serveStatic(reqPath, res) {
   }[path.extname(resolved)] || 'application/octet-stream';
   res.writeHead(200, { 'Content-Type': mime, 'Cache-Control': 'no-cache' });
   if (res.dashboardReadOnly && path.extname(resolved) === '.html') {
-    const html = fs.readFileSync(resolved, 'utf8').replace('<body>', '<body class="read-only">').replace('href="/api/backup/db"', 'aria-disabled="true"');
+    const html = fs.readFileSync(resolved, 'utf8').replace('<body>', '<body class="read-only">').replace(/href="\/api\/backup\/(?:db|telemetry)"/g, 'aria-disabled="true"');
     res.end(html); return;
   }
   fs.createReadStream(resolved).pipe(res);
@@ -1143,7 +1157,7 @@ async function handleDashboardRequest(req, res, forcedKind = null) {
     if (isWrite && !sameOriginRequest(req)) {
       throw httpError('許可されていない接続元です。', 403);
     }
-    if (isWrite || url.pathname === '/api/backup/db') {
+    if (isWrite || url.pathname.startsWith('/api/backup/')) {
       const supplied = Buffer.from(String(req.headers['x-pc-admin-token'] || ''));
       const expected = Buffer.from(adminToken);
       if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) {
@@ -1269,7 +1283,10 @@ async function handleDashboardRequest(req, res, forcedKind = null) {
       return;
     }
     if (req.method === 'GET' && url.pathname === '/api/realtime') {
-      jsonResponse(res, 200, realtimePayload(url.searchParams.get('minutes') || 15, config));
+      const payload = url.searchParams.get('current') === '1'
+        ? { current: withDb((db) => currentReading(db, config)) }
+        : realtimePayload(url.searchParams.get('minutes') || 15, config);
+      jsonResponse(res, 200, payload);
       return;
     }
     if (req.method === 'GET' && url.pathname === '/api/system') {
@@ -1279,7 +1296,11 @@ async function handleDashboardRequest(req, res, forcedKind = null) {
       return;
     }
     if (req.method === 'GET' && url.pathname === '/api/recording-status') {
-      jsonResponse(res, 200, withTelemetry((db) => ({ recent: recordingStatus(db), attempts: recordingAttempts(db) })));
+      const enabled = FLAGS.some((flag) => config[flag]);
+      const running = enabled && await recorderRunning();
+      const fileBytes = (suffix) => fs.statSync(telemetryFile + suffix, { throwIfNoEntry: false })?.size || 0;
+      jsonResponse(res, 200, withTelemetry((db) => ({ enabled, running, dbBytes: fileBytes(''), walBytes: fileBytes('-wal'),
+        recent: recordingStatus(db), attempts: recordingAttempts(db) })));
       return;
     }
     if (req.method === 'POST' && url.pathname === '/api/recording/start') {
@@ -1398,6 +1419,16 @@ async function handleDashboardRequest(req, res, forcedKind = null) {
         filename: `power_monitoring-backup-${formatDateInput(Date.now())}.db`,
         disposable: true,
       });
+      return;
+    }
+    if (req.method === 'GET' && url.pathname === '/api/backup/telemetry') {
+      const db = openTelemetry(telemetryFile);
+      if (!db) throw httpError('追加記録DBがありません。', 404);
+      const target = temporaryBackupPath('.db');
+      try { await sqliteBackup(db, target); }
+      catch (error) { fs.rmSync(target, { force: true }); throw error; }
+      finally { db.close(); }
+      streamFile(res, target, { contentType: 'application/octet-stream', filename: `telemetry-${formatDateInput(Date.now())}.db`, disposable: true });
       return;
     }
     if (req.method === 'POST' && url.pathname === '/api/settings') {
@@ -1527,6 +1558,9 @@ process.on('SIGINT', () => {
 // 「LAN閲覧中はサーバーを維持する」を本人が有効にした場合だけ常駐する。
 const idleTimer = setInterval(() => {
   const config = configStore.load();
+  if (process.platform === 'win32' && FLAGS.some((flag) => config[flag]) && Date.now() - recorderAttemptAt >= 60000) {
+    recorderRunning().then((running) => { if (!running) ensureRecorder(configStore.load()); });
+  }
   if (config.mobileService || (config.lanKeepAlive && config.lanAccess)) return;
   if (Date.now() - lastActivity > IDLE_EXIT_MS) {
     clearInterval(idleTimer);

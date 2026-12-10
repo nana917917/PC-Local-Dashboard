@@ -127,14 +127,17 @@ export function createHomeView(state, helpers) {
     helpers.setStatus('ローカルデータを読み込んでいます…');
   }
 
-  function renderRealtime(data) {
-    if (data.current) {
-      const current = data.current;
+  function renderCurrent(current) {
+    if (current) {
       const fresh = current.reason === 'fresh' && current.watts != null;
       byId('currentWatts').innerHTML = fresh ? `${watts(current.watts)}<small>W</small>` : '--<small>W</small>';
       byId('currentDetail').textContent = fresh ? '' : current.timestamp ? `最終記録 ${dateTime(current.timestamp, { short: true })}` : '電力の記録待ち';
       byId('homeHeading').textContent = fresh ? 'PC稼働中' : 'PC稼働中・電力の記録待ち';
     }
+  }
+
+  function renderRealtime(data) {
+    renderCurrent(data.current);
     const point = data.leaders?.application;
     const component = data.leaders?.component;
     byId('liveApplication').textContent = point?.name || '--';
@@ -182,6 +185,7 @@ export function createHomeView(state, helpers) {
   }
 
   return {
+    renderCurrent,
     renderSummary,
     renderRealtime,
     renderSystem,

@@ -60,11 +60,12 @@ async function read(response) {
 }
 
 export async function download(path, params) {
-  if (path === '/api/backup/db') {
+  if (path === '/api/backup/db' || path === '/api/backup/telemetry') {
     const response = await fetch(path, { headers: { 'X-PC-Admin-Token': adminToken }, cache: 'no-store' });
-    if (!response.ok) throw new Error('DBバックアップを取得できませんでした。PC内で画面を開き直してください。');
+    if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error || 'DBバックアップを取得できませんでした。');
     const url = URL.createObjectURL(await response.blob());
-    const link = document.createElement('a'); link.href = url; link.download = `pc-power-backup-${Date.now()}.db`; link.click();
+    const prefix = path === '/api/backup/telemetry' ? 'telemetry' : 'pc-power';
+    const link = document.createElement('a'); link.href = url; link.download = `${prefix}-backup-${Date.now()}.db`; link.click();
     setTimeout(() => URL.revokeObjectURL(url), 10000); return;
   }
   const link = document.createElement('a');

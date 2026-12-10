@@ -215,7 +215,10 @@ export function createAnalysisView(state) {
       const events = recordings?.events || [];
       const inventory = recordings?.inventory || [];
       const disks = recordings?.diskHealth?.at(-1)?.disks || [];
-      observeEvents.innerHTML = (events.length ? `<h3>観測された変化</h3>${events.map((entry) =>
+      const ping = Object.entries(recordings?.latencyTotals || {}).filter(([, row]) => row.sent).map(([target, row]) =>
+        `<li>${target === 'router' ? 'ゲートウェイ' : '外部'} · 応答 ${row.received}/${row.sent} · 損失 ${row.lossPercent.toFixed(1)}% · 中央値 ${row.medianMs ?? '—'} ms · P95 ${row.p95Ms ?? '—'} ms</li>`);
+      observeEvents.innerHTML = (ping.length ? `<details class="saved-comparison"><summary>期間内の定期Ping</summary><ul>${ping.join('')}</ul><p>個別の測定結果が残っている記録を集計しています。</p></details>` : '')
+        + (events.length ? `<h3>観測された変化</h3>${events.map((entry) =>
         `<button type="button" class="event-row" data-stamp="${entry.stamp}"><time>${dateTime(entry.stamp, { short: true })}</time> ${escapeHtml(entry.label)}</button>`).join('')}` : '')
         + (inventory.length ? `<details class="saved-comparison"><summary>PC構成の記録</summary><ul>${inventory.map((row) => `<li>
           ${dateTime(row.stamp)} · ${escapeHtml(row.cpu.join(' / '))} · メモリ ${(row.memory / 1024 ** 3).toFixed(1)} GiB · 電源プラン ${escapeHtml(row.powerPlan)}

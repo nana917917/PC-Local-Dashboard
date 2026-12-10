@@ -136,11 +136,7 @@ async function loadSummary() {
   if (document.hidden || Date.now() < state.retryAfter) return;
   const token = state.loadToken;
   try {
-    const params = { range: state.view === 'home' ? 'today' : state.range, light: 1 };
-    if (params.range === 'custom') {
-      params.from = state.customFrom;
-      params.to = state.customTo;
-    }
+    const params = { range: 'today', light: 1, home: 1 };
     const data = await getJson('/api/summary', params);
     if (token !== state.loadToken) return;
     state.summary = data;
@@ -236,11 +232,19 @@ function selectView(view) {
   clearInterval(state.timers.activity);
   homeView.hideLiveTooltip();
 
-  if (view === 'home') { loadSummary(); loadRealtime(); }
-  if (view === 'history') { loadSummary(); loadHistory(); }
+  if (view === 'home') {
+    const token = state.loadToken;
+    getJson('/api/realtime', { current: 1 }).then(({ current }) => {
+      if (token === state.loadToken) homeView.renderCurrent(current);
+    }).catch(() => {}).then(() => token === state.loadToken && loadSummary()).finally(() => {
+      if (token === state.loadToken) { loadRealtime(); loadSystem(); loadActivity(); }
+    });
+  }
+  if (view === 'history') loadHistory();
   if (view === 'sessions') loadSessions();
-  if (view === 'sessions' || view === 'home') { loadActivity(); state.timers.activity = setInterval(loadActivity, 120000); }
-  if (view === 'home') { loadSystem(); state.timers.system = setInterval(loadSystem, 5000); }
+  if (view === 'sessions') loadActivity();
+  if (view === 'sessions' || view === 'home') state.timers.activity = setInterval(loadActivity, 120000);
+  if (view === 'home') state.timers.system = setInterval(loadSystem, 5000);
   if (view === 'system') { loadSystem(); state.timers.system = setInterval(loadSystem, 5000); }
   if (view === 'analysis') analysisView.open();
   if (view === 'storage') {
@@ -352,13 +356,13 @@ byId('deleteRange').addEventListener('click', () => settingsView.deleteRange().c
 byId('restartDashboard').addEventListener('click', () => settingsView.restartDashboard().catch((error) => alert(error.message)));
 byId('reloadLogs').addEventListener('click', () => settingsView.loadLogs());
 byId('backupDb').addEventListener('click', (event) => { event.preventDefault(); download('/api/backup/db').catch((error) => alert(error.message)); });
+byId('backupTelemetry').addEventListener('click', (event) => { event.preventDefault(); download('/api/backup/telemetry').catch((error) => alert(error.message)); });
 byId('lanAccess').addEventListener('change', () => { byId('lanKeepAlive').disabled = !byId('lanAccess').checked; });
 byId('helpButton').addEventListener('click', () => byId('helpDialog').showModal());
 byId('otherHelp').addEventListener('click', () => byId('helpDialog').showModal());
 byId('closeHelp').addEventListener('click', () => byId('helpDialog').close());
 
 window.addEventListener('resize', () => {
-  if (state.summary) homeView.renderSummary(state.summary);
   if (state.realtime && state.view === 'home') homeView.renderRealtime(state.realtime);
   if (state.history) historyView.render(state.history);
   if (state.system && state.view === 'system') systemView.render(state.system);

@@ -1,4 +1,5 @@
 'use strict';
+const { summarizeLatency } = require('./latency');
 
 const { formatDateInput } = require('./time');
 const { categoryFor, adjustedWattsExpression, idleThreshold } = require('./aggregate');
@@ -74,7 +75,7 @@ function analysisObservations(db, start, end) {
   for (const row of latency) {
     for (const [target, label] of [['router', 'ゲートウェイ'], ['external', '外部']]) {
       const data = row[target];
-      if (data?.lossPercent > 0 || data?.p95Ms >= 80) events.push({ stamp: row.stamp, label: `${label} Ping · 損失 ${data.lossPercent}% · P95 ${data.p95Ms ?? '—'} ms` });
+      if (data?.lossPercent > 0 || data?.p95Ms >= 80) events.push({ stamp: row.stamp, label: `${label} Ping · 損失 ${data.lossPercent}% · バッチ最大 ${data.p95Ms ?? '—'} ms` });
     }
   }
   for (const row of sensors) {
@@ -91,7 +92,7 @@ function analysisObservations(db, start, end) {
   }
   const activity = readActivity(db, start, end);
   const spans = activity.spans.length > 5000 ? activity.spans.slice(-5000) : activity.spans;
-  return { sensors, wifi, latency, diskHealth, inventory, spans, truncated: activity.truncated || spans.length !== activity.spans.length,
+  return { sensors, wifi, latency, latencyTotals: latencyTotals(latency), diskHealth, inventory, spans, truncated: activity.truncated || spans.length !== activity.spans.length,
     events: events.sort((a, b) => b.stamp - a.stamp).slice(0, 100) };
 }
 
@@ -119,6 +120,14 @@ function recordingAttempts(db) {
     .map((kind) => [kind, latest(db, `status:${kind}`)]));
 }
 
+function latencyTotals(rows) {
+  return Object.fromEntries(['router', 'external'].map((target) => {
+    const samples = rows.flatMap((row) => row.samples?.[target] || []);
+    const { sent, received, p95Ms, medianMs, lossPercent } = summarizeLatency(samples);
+    return [target, { sent, received, p95Ms, medianMs, lossPercent }];
+  }));
+}
+
 function usageHistory(db, current, now) {
   const days = readObservations(db, 'usageDaily', now - 30 * DAY, now + 1).filter((row) => row.activity);
   const prior = days.map((row) => row.activity.away).filter((row) => row.powerSeconds >= 900)
@@ -141,4 +150,19 @@ function archivePreviousDay(power, telemetry, now, config) {
   return { day: formatDateInput(+start), activity: report.activity, applications: report.applications, truncated: report.truncated };
 }
 
-module.exports = { usageReport, analysisObservations, driveHistory, recordingStatus, recordingAttempts, usageHistory, archivePreviousDay };
+function nextUsageArchive(db, now) {
+  const end = new Date(now);
+  end.setHours(0, 0, 0, 0);
+  if (now - +end < 60000) return null;
+  const archived = new Set(readObservations(db, 'usageDaily', +end - 8 * DAY, now + 1).map((row) => row.day));
+  const hasActivity = db.prepare('SELECT 1 FROM activity WHERE end>? AND start<? LIMIT 1');
+  for (let i = 0; i < 7; i++) {
+    const start = new Date(end);
+    start.setDate(start.getDate() - 1);
+    if (!archived.has(formatDateInput(+start)) && hasActivity.get(+start, +end)) return +end + 60000;
+    end.setDate(end.getDate() - 1);
+  }
+  return null;
+}
+
+module.exports = { usageReport, analysisObservations, driveHistory, recordingStatus, recordingAttempts, usageHistory, archivePreviousDay, nextUsageArchive };

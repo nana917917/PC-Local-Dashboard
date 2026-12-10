@@ -14,6 +14,7 @@ const { after, before, describe, it } = require('node:test');
 const { createFixture } = require('./fixtures');
 const { collectLocalNetworks } = require('../app/lib/security');
 const { formatDateInput } = require('../app/lib/time');
+const { openTelemetry, observation } = require('../app/lib/telemetry-store');
 
 const root = path.resolve(__dirname, '..');
 const scratch = path.join(root, '_scratch'); fs.mkdirSync(scratch, { recursive: true });
@@ -110,11 +111,24 @@ after(() => {
 });
 
 describe('リバースプロキシ用の読取専用入口', () => {
+  it('管理側だけが追加記録DBを保全できる', async () => {
+    await withServer('today', async (port, fixture, reader) => {
+      const db = openTelemetry(path.join(path.dirname(fixture.configPath), 'telemetry.db'), true);
+      try {
+        observation(db, 'wifi', Date.now(), { connected: true });
+        const snapshot = await request(port, '/api/backup/telemetry');
+        assert.equal(snapshot.statusCode, 200);
+        assert.match(snapshot.body, /^SQLite format 3/);
+        assert.equal((await request(port, '/api/backup/telemetry', { noAuth: true })).statusCode, 403);
+        assert.equal((await request(reader, '/api/backup/telemetry')).statusCode, 403);
+      } finally { db.close(); }
+    });
+  });
   it('許可された全GET APIで端末固有のパス・設定原文・ネットワークを返さない', async () => {
     await withServer('today', async (_port, fixture, reader) => {
       const end = Date.now();
       const day = formatDateInput(end - 86400000);
-      const routes = ['ping', 'summary', 'history', 'realtime', 'system', 'data-status', 'breakdown', 'sessions', 'activity', 'access-info', 'settings', 'storage-status',
+      const routes = ['ping', 'summary', 'summary?range=today&light=1&home=1', 'history', 'realtime', 'realtime?current=1', 'system', 'data-status', 'breakdown', 'sessions', 'activity', 'access-info', 'settings', 'storage-status',
         'power-statistics?range=today', 'idle-reference',
         `analysis?start=${end - 900000}&end=${end}`,
         `energy-comparison?beforeFrom=${day}&beforeTo=${day}&afterFrom=${day}&afterTo=${day}`];
@@ -143,7 +157,7 @@ describe('リバースプロキシ用の読取専用入口', () => {
           assert.equal(response.statusCode, 403, `${method} ${route}`);
         }
       }
-      for (const route of ['/api/admin-session', '/api/backup/db', '/api/logs', '/api/export', '/api/export.json', '/api/open-storage',
+      for (const route of ['/api/admin-session', '/api/backup/db', '/api/backup/telemetry', '/api/logs', '/api/export', '/api/export.json', '/api/open-storage',
         '/api/experiments', '/api/storage-history', '/api/latency-history', '/api/recording-status',
         '/api/observations', '/api/recorded-usage', '/api/background-apps']) assert.equal((await request(reader, route)).statusCode, 403, route);
       for (const route of ['/../server.js', '/%2e%2e/%2e%2e/server.js', '/js/../../config.json']) {

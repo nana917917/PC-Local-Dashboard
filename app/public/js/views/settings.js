@@ -26,14 +26,15 @@ export function createSettingsView(state, helpers) {
   async function loadRecordingStatus() {
     const host = byId('recordingStatus');
     try {
-      const { recent, attempts = {} } = await getJson('/api/recording-status');
+      const { recent, attempts = {}, enabled, running, dbBytes = 0, walBytes = 0 } = await getJson('/api/recording-status');
       const rows = Object.entries(RECORDING_FIELDS).map(([flag, [key, label]]) => {
         if (!byId(flag).checked) return `${label} 無効`;
         const attempt = attempts[key];
         if (attempt && !attempt.payload.ok) return `${label} 取得できません (${dateTime(attempt.stamp, { short: true })})`;
         return `${label} ${recent[key] ? dateTime(recent[key], { short: true }) : '記録なし'}`;
       });
-      host.textContent = rows.join(' / ');
+      const worker = !enabled ? '追加記録は無効' : running ? '記録ワーカー稼働中' : '記録ワーカー停止中';
+      host.textContent = `${worker} · DB ${bytes(dbBytes)} · WAL ${bytes(walBytes)}\n${rows.join(' / ')}`;
     } catch (error) { if (error.name !== 'AbortError') host.textContent = error.message; }
   }
   byId('refreshRecordingStatus').addEventListener('click', loadRecordingStatus);
