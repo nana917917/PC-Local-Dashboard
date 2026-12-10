@@ -81,12 +81,13 @@ function hourlyRollupFlag(db, dataAlias) {
 function dedupCondition(db, options = {}) {
   const dataAlias = options.dataAlias || 'd';
   const flag = hourlyRollupFlag(db, dataAlias);
-  return `AND NOT ((${flag}) = 1 AND CAST(t.timestamp / 3600000 AS INTEGER) IN (
-      SELECT CAST(t2.timestamp / 3600000 AS INTEGER)
-        FROM timestamp t2 JOIN total_data d2 ON d2.timestamp_id = t2.id
+  // 平均行がある場合だけ、詳細記録がある時間帯を一度集計する。
+  return `AND CASE WHEN (${flag}) = 1 THEN CAST(t.timestamp / 3600000 AS INTEGER) NOT IN (
+      SELECT DISTINCT CAST(t2.timestamp / 3600000 AS INTEGER)
+        FROM timestamp t2 CROSS JOIN total_data d2 ON d2.timestamp_id = t2.id
        WHERE t2.timestamp >= ? AND t2.timestamp <= ?
          AND NOT (${aggregatedExpression(db, 'd2', 't2')})
-    ))`;
+    ) ELSE 1 END`;
 }
 
 // 実際に重複していた時間帯の数（画面の注記用）
@@ -149,7 +150,7 @@ function readGroupedRows(db, bounds, granularity, bucketSeconds, config) {
            MIN(t.timestamp) AS first_ts,
            MAX(t.timestamp) AS last_ts
       FROM timestamp t
-      JOIN total_data d ON d.timestamp_id = t.id
+      CROSS JOIN total_data d ON d.timestamp_id = t.id
      WHERE t.timestamp >= ? AND t.timestamp <= ?
        ${dedupCondition(db)}
      GROUP BY group_key
@@ -362,7 +363,7 @@ function intervalPowerPercentiles(buckets) {
   return { medianWatts: null, p95Watts: null };
 }
 
-function periodTotals(db, bounds, granularity, bucketSeconds, config) {
+function periodTotals(db, bounds, granularity, bucketSeconds, config, { describeOverlap = true } = {}) {
   if (!hasTimestampTable(db) || !hasTable(db, 'total_data')) {
     return {
       totals: summarizeBuckets([], bounds, granularity),
@@ -373,7 +374,7 @@ function periodTotals(db, bounds, granularity, bucketSeconds, config) {
   const { buckets, truncated } = buildBuckets(db, bounds, granularity, bucketSeconds, config);
   const totals = summarizeBuckets(buckets, bounds, granularity);
   // 同じ時間帯に秒データと1時間平均が併存していた場合は、秒データを採用したことを伝える
-  totals.deduplicatedHours = overlappingHours(db, bounds);
+  if (describeOverlap) totals.deduplicatedHours = overlappingHours(db, bounds);
   return { totals, buckets, truncated };
 }
 

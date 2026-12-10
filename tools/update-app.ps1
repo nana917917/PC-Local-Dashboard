@@ -23,6 +23,13 @@ $backupRoot = Join-Path $targetFull ('updates\before-update-' + (Get-Date -Forma
 New-Item -ItemType Directory -Path $backupRoot -Force | Out-Null
 
 # WattSealは継続。更新対象の表示・追加記録プロセスだけを終了する。
+$watchPath = Join-Path $targetApp 'telemetry-watch.vbs'
+$watchPattern = '(?i)(?:^|[\s"])' + [regex]::Escape($watchPath) + '(?:"|\s|$)'
+Get-CimInstance Win32_Process -Filter "Name='wscript.exe' OR Name='cscript.exe'" -ErrorAction SilentlyContinue |
+    Where-Object { $_.CommandLine -match $watchPattern } | ForEach-Object {
+        Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
+        Wait-Process -Id $_.ProcessId -Timeout 5 -ErrorAction SilentlyContinue
+    }
 $ownedScripts = @{ 'dashboard.pid' = 'server.js'; 'storage-map\storage-map.pid' = 'storage-map\server.js'; 'telemetry.pid' = 'telemetry.js' }
 foreach ($relative in $ownedScripts.Keys) {
     $pidFile = Join-Path $targetApp $relative

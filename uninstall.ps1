@@ -23,6 +23,13 @@ $wattSealProcesses = @(Get-CimInstance Win32_Process -Filter "Name='WattSeal.exe
 foreach ($process in $wattSealProcesses) {
     Stop-Process -Id $process.ProcessId -Force -ErrorAction SilentlyContinue
 }
+$watchPath = Join-Path $appDir 'telemetry-watch.vbs'
+$watchPattern = '(?i)(?:^|[\s"])' + [regex]::Escape($watchPath) + '(?:"|\s|$)'
+Get-CimInstance Win32_Process -Filter "Name='wscript.exe' OR Name='cscript.exe'" -ErrorAction SilentlyContinue |
+    Where-Object { $_.CommandLine -match $watchPattern } | ForEach-Object {
+        Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
+        Wait-Process -Id $_.ProcessId -Timeout 5 -ErrorAction SilentlyContinue
+    }
 $ownedScripts = @{ 'dashboard.pid' = 'server.js'; 'storage-map\storage-map.pid' = 'storage-map\server.js'; 'telemetry.pid' = 'telemetry.js' }
 foreach ($relative in $ownedScripts.Keys) {
     $pidFile = Join-Path $appDir $relative

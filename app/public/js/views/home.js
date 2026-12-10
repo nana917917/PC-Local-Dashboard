@@ -45,10 +45,6 @@ export function createHomeView(state, helpers) {
     byId('periodCostLabel').textContent = `${data.label}の推定料金`;
     byId('periodCost').innerHTML = `${money(totals.cost)}<small>円</small>`;
     byId('periodCostDetail').textContent = totals.readableSamples ? energy(totals.kwh, unit) : '記録なし';
-    byId('periodEnergy').innerHTML = `${money(data.quickStats?.monthToDate?.cost ?? 0)}<small>円</small>`;
-    byId('periodEnergyDetail').textContent = `${energy(data.quickStats?.monthToDate?.kwh || 0)}・今月の記録`;
-    byId('periodPeak').textContent = data.quickStats?.monthProjection
-      ? `月末の目安 約${money(data.quickStats.monthProjection.cost, 0)}円` : '月末予測は記録不足';
     byId('activeTime').textContent = duration(totals.activeSeconds);
     byId('activeTimeDetail').textContent = totals.activeSecondsEstimated
       ? '1時間平均の記録を含むため概算です'
@@ -75,7 +71,31 @@ export function createHomeView(state, helpers) {
       ? `この期間の目安: ${watts(state_.thresholds.low, 0)}W以下=アイドル / ${watts(state_.thresholds.high, 0)}W以上=高負荷`
       : 'データが増えると判定できます';
 
-    const projection = data.quickStats?.monthProjection;
+    if (data.quickStats) renderMonth(data.quickStats);
+
+    const peak = data.peak?.cost;
+    byId('peakBucket').textContent = peak ? `約${yen(peak.cost)}` : '--';
+    byId('peakBucketDetail').textContent = peak
+      ? `${bucketLabel(peak.timestamp, peak.granularity || data.granularity)}・平均${watts(peak.averageWatts)}W・${energy(peak.kwh)}`
+      : 'この期間の記録がありません';
+
+    const peakWatts = data.peak?.watts;
+    byId('livePeak').textContent = peakWatts ? `${watts(peakWatts.maxWatts)} W` : '-- W';
+    byId('livePeakDetail').textContent = peakWatts
+      ? `${bucketLabel(peakWatts.timestamp, data.granularity)}の瞬間最大`
+      : '記録待ち';
+
+    helpers.renderWarnings(data.warnings || []);
+    helpers.setStateChips(data);
+  }
+
+  function renderMonth(stats) {
+    const config = state.config || {};
+    const unit = config.displayUnit || 'kwh';
+    const projection = stats?.monthProjection;
+    byId('periodEnergy').innerHTML = `${stats ? money(stats.monthToDate?.cost ?? 0) : '--'}<small>円</small>`;
+    byId('periodEnergyDetail').textContent = stats ? `${energy(stats.monthToDate?.kwh || 0, unit)}・今月の記録` : '今月の記録を取得できませんでした';
+    byId('periodPeak').textContent = projection ? `月末の目安 約${money(projection.cost, 0)}円` : stats ? '月末予測は記録不足' : '';
     if (projection) {
       byId('monthProjection').textContent = `約${money(projection.cost, 0)}円`;
       if (config.monthlyBudget > 0) {
@@ -87,30 +107,17 @@ export function createHomeView(state, helpers) {
         byId('monthProjectionDetail').textContent = `${energy(projection.kwh, unit)} の見込み（目安未設定）`;
       }
     } else {
-      byId('monthProjection').textContent = '記録不足';
-      byId('monthProjectionDetail').textContent = '2日以上・3時間以上の記録から予測します';
+      byId('monthProjection').textContent = stats ? '記録不足' : '--';
+      byId('monthProjectionDetail').textContent = stats ? '2日以上・3時間以上の記録から予測します' : '';
     }
 
-    const peak = data.peak?.cost;
-    byId('peakBucket').textContent = peak ? `約${yen(peak.cost)}` : '--';
-    byId('peakBucketDetail').textContent = peak
-      ? `${bucketLabel(peak.timestamp, peak.granularity || data.granularity)}・平均${watts(peak.averageWatts)}W・${energy(peak.kwh)}`
-      : 'この期間の記録がありません';
+  }
 
-    const topCategory = (data.applicationCategories || [])[0];
-    byId('topCategory').textContent = topCategory?.label || '--';
-    byId('topCategoryDetail').textContent = topCategory
-      ? `${percent(topCategory.share)}・約${money(topCategory.cost)}円（推定）`
-      : 'アプリの記録がありません';
-
-    const peakWatts = data.peak?.watts;
-    byId('livePeak').textContent = peakWatts ? `${watts(peakWatts.maxWatts)} W` : '-- W';
-    byId('livePeakDetail').textContent = peakWatts
-      ? `${bucketLabel(peakWatts.timestamp, data.granularity)}の瞬間最大`
-      : '記録待ち';
-
-    helpers.renderWarnings(data.warnings || []);
-    helpers.setStateChips(data);
+  function renderCategory(category, failed = false) {
+    byId('topCategory').textContent = category?.label || '--';
+    byId('topCategoryDetail').textContent = category
+      ? `${percent(category.share)}・約${money(category.cost)}円（推定）`
+      : failed ? '取得できませんでした' : 'アプリの記録がありません';
   }
 
   // 初回読み込み中であることを画面上で伝える（空のデータと区別する）
@@ -185,6 +192,8 @@ export function createHomeView(state, helpers) {
   }
 
   return {
+    renderMonth,
+    renderCategory,
     renderCurrent,
     renderSummary,
     renderRealtime,

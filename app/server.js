@@ -28,7 +28,7 @@ const { readAnalysis, readWindowsEvents } = require('./lib/analysis');
 const { profileAt, rateAt } = require('./lib/power-profiles');
 const { oneSecondStatistics, idleReference } = require('./lib/power-statistics');
 const { createJournal } = require('./lib/journal');
-const { FLAGS, DAY, telemetryPath, recorderPipe, openTelemetry, latest } = require('./lib/telemetry-store');
+const { FLAGS, DAY, telemetryPath, recorderPipe, openTelemetry, latest, recordingInventory } = require('./lib/telemetry-store');
 const { usageReport, analysisObservations, driveHistory, recordingStatus, recordingAttempts, usageHistory: recordedUsageHistory } = require('./lib/telemetry-analysis');
 const { runLatencyCheck } = require('./lib/latency');
 const { buildCsv, buildJson, createDatabaseBackup, deleteRange, temporaryBackupPath } = require('./lib/export');
@@ -52,7 +52,7 @@ const STORAGE_PORT = Number(process.env.PC_STORAGE_PORT || 17892);
 // Tailscale Serve は必ずこの読取専用口へ向ける。本体APIとは別のHTTPサーバーで、
 // loopback 経由でも権限を LAN として固定する。
 const READ_ONLY_PORT = Number(process.env.PC_POWER_READONLY_PORT || 17893);
-const APP_VERSION = '0.14.0-rc.5';
+const APP_VERSION = '0.14.0-rc.6';
 // 既定は「ブラウザーを閉じて約10分」。PC_POWER_IDLE_MSは動作確認用の上書き（通常は使わない）。
 const IDLE_EXIT_MS = Number(process.env.PC_POWER_IDLE_MS || 10 * 60 * 1000);
 
@@ -96,7 +96,8 @@ function recorderRunning() {
 function ensureRecorder(config) {
   if (process.platform !== 'win32' || !FLAGS.some((flag) => config[flag]) || Date.now() - recorderAttemptAt < 1000) return;
   recorderAttemptAt = Date.now();
-  const child = spawn(process.execPath, [path.join(APP_DIR, 'telemetry.js')], {
+  const wscript = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'wscript.exe');
+  const child = spawn(wscript, [path.join(APP_DIR, 'telemetry-watch.vbs'), process.execPath], {
     cwd: APP_DIR, env: { ...process.env, PC_POWER_CONFIG: path.resolve(CONFIG_PATH) },
     detached: true, windowsHide: true, stdio: 'ignore',
   });
@@ -350,13 +351,14 @@ function periodReport(params, config, home = false) {
   const period = resolvePeriod(params, config);
   const cacheKey = `${home}:${period.key}:${period.bounds.start}:${Math.floor(period.bounds.end / 15000)}:${period.granularity}:${configSignature(config)}`;
   return reportCache.get(cacheKey, () => withDb((db) => {
-    const { totals, buckets, truncated } = periodTotals(db, period.bounds, period.granularity, period.bucketSeconds, config);
+    const totalsFor = (bounds) => periodTotals(db, bounds, period.granularity, period.bucketSeconds, config, { describeOverlap: !home });
+    const { totals, buckets, truncated } = totalsFor(period.bounds);
     const comparisons = comparisonBounds(period.key, period.bounds, {});
     const previous = comparisons.previous
-      ? { ...comparisons.previous, ...periodTotals(db, comparisons.previous, period.granularity, period.bucketSeconds, config) }
+      ? { ...comparisons.previous, ...totalsFor(comparisons.previous) }
       : null;
     const yearAgo = !home && comparisons.yearAgo
-      ? { ...comparisons.yearAgo, ...periodTotals(db, comparisons.yearAgo, period.granularity, period.bucketSeconds, config) }
+      ? { ...comparisons.yearAgo, ...totalsFor(comparisons.yearAgo) }
       : null;
     const comparison = compareTotals(totals, previous, {
       label: comparisons.previous?.label || '直前期間',
@@ -437,7 +439,7 @@ function quickStatsPayload(config, home = false) {
     const sessionBounds = safeRange('session', { uptimeSeconds: os.uptime() });
     const sessionTotals = home ? null : periodTotals(db, sessionBounds, 'hour', 3600, config).totals;
     const monthBounds = { start: localStartOfMonth(now), end: now.getTime() };
-    const monthTotals = periodTotals(db, monthBounds, 'day', 86400, config).totals;
+    const monthTotals = periodTotals(db, monthBounds, 'day', 86400, config, { describeOverlap: !home }).totals;
     const todayTotals = home ? null : periodTotals(db, { start: new Date(now).setHours(0, 0, 0, 0), end: now.getTime() }, 'hour', 3600, config).totals;
     const dayProgress = (now.getHours() * 3600 + now.getMinutes() * 60 + now.getSeconds()) / 86400;
     const elapsedDays = Math.max(0.5, now.getDate() - 1 + dayProgress);
@@ -486,19 +488,32 @@ function comparisonHistory(report) {
 
 function summaryPayload(params, config) {
   const home = params.get('home') === '1' && params.get('light') === '1' && params.get('range') === 'today';
+  const lean = home && params.get('primary') === '1';
+  if (home && params.get('month') === '1') return { quickStats: quickStatsPayload(config, true) };
+  if (home && params.get('category') === '1') {
+    const { bounds } = resolvePeriod(params, config);
+    const key = `home-category:${bounds.start}:${Math.floor(bounds.end / 600000)}:${configSignature(config)}`;
+    return heavyCache.get(key, () => withDb((db) => {
+      const totals = periodReport(params, config, true).totals;
+      const applicationCategories = applicationBreakdown(db, bounds, config, totals).categories.map((item) => ({
+        ...item, label: APP_CATEGORIES.find((category) => category.key === item.key)?.label || item.key,
+      }));
+      return { applicationCategories };
+    })).value;
+  }
   const report = periodReport(params, config, home);
   const state = dataStatePayload(config, report);
   const light = params.get('light') === '1';
   const history = light ? [] : legacyHistory(report.buckets);
-  const cacheKey = `breakdown:${home}:${light}:${report.key}:${report.bounds.start}:${report.bounds.end - report.bounds.end % 600000}:${configSignature(config)}`;
+  const cacheKey = `breakdown:${home}:${lean}:${light}:${report.key}:${report.bounds.start}:${report.bounds.end - report.bounds.end % 600000}:${configSignature(config)}`;
   const extras = heavyCache.get(cacheKey, () => withDb((db) => ({
-    applications: applicationBreakdown(db, report.bounds, config, report.totals),
+    applications: lean ? { apps: [], categories: [] } : applicationBreakdown(db, report.bounds, config, report.totals),
     components: home ? { items: [], note: null } : componentBreakdown(db, report.bounds, config, report.totals),
     sessions: light ? { sessions: [], note: null } : recentSessions(db, config, { maxSessions: 12, detailSessions: 2, since: Date.now() - 30 * DAY_MS }),
     database: home ? null : databaseSummary(db),
     hourlyProfile: home ? [] : hourlyProfile(db, report.bounds, config),
   }))).value;
-  const quickStats = quickStatsPayload(config, home);
+  const quickStats = lean ? undefined : quickStatsPayload(config, home);
   const peakBucket = report.totals.peakCostBucket;
   const runningCostPerHour = state.current.watts == null ? null : state.current.watts / 1000 * rateAt(config, Date.now());
   const previousForCompat = report.previous ? { ...report.previous.totals, adjustedKwh: report.previous.totals.kwh } : null;
@@ -636,7 +651,7 @@ function realtimePayload(minutes, config) {
              MIN(${adjusted}) AS min_watts,
              MAX(${periodSecondsExpression(db, 't')}) AS sample_seconds,
              COUNT(${watts}) AS samples
-        FROM timestamp t JOIN total_data d ON d.timestamp_id = t.id
+        FROM timestamp t CROSS JOIN total_data d ON d.timestamp_id = t.id
        WHERE t.timestamp >= ? AND NOT (${aggregated})
        GROUP BY stamp ORDER BY stamp`).all(bucketMs, bucketMs, bounds.start);
     const points = rows
@@ -1301,6 +1316,14 @@ async function handleDashboardRequest(req, res, forcedKind = null) {
       const fileBytes = (suffix) => fs.statSync(telemetryFile + suffix, { throwIfNoEntry: false })?.size || 0;
       jsonResponse(res, 200, withTelemetry((db) => ({ enabled, running, dbBytes: fileBytes(''), walBytes: fileBytes('-wal'),
         recent: recordingStatus(db), attempts: recordingAttempts(db) })));
+      return;
+    }
+    if (req.method === 'GET' && url.pathname === '/api/recording-inventory') {
+      const days = numberParam(url.searchParams.get('days'), 90, 1, 3650);
+      const cutoff = new Date();
+      cutoff.setHours(0, 0, 0, 0);
+      cutoff.setDate(cutoff.getDate() - days);
+      jsonResponse(res, 200, { cutoff: +cutoff, rows: withTelemetry((db) => recordingInventory(db, +cutoff)) });
       return;
     }
     if (req.method === 'POST' && url.pathname === '/api/recording/start') {

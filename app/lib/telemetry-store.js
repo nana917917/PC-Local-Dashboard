@@ -65,6 +65,20 @@ function readActivity(db, start, end) {
   return { spans: rows.slice(0, ACTIVITY_LIMIT).reverse(), truncated: rows.length > ACTIVITY_LIMIT };
 }
 
+function recordingInventory(db, cutoff) {
+  if (!db) return [];
+  const readings = db.prepare(`SELECT kind, COUNT(*) AS count, MIN(stamp) AS first, MAX(stamp) AS last,
+    SUM(length(CAST(payload AS BLOB))) AS bytes, SUM(stamp<?) AS older,
+    SUM(CASE WHEN stamp<? THEN length(CAST(payload AS BLOB)) ELSE 0 END) AS olderBytes
+    FROM readings WHERE kind NOT GLOB 'status:*' GROUP BY kind`).all(cutoff, cutoff);
+  const activity = db.prepare(`SELECT 'activity' AS kind, COUNT(*) AS count, MIN(start) AS first, MAX(end) AS last,
+    SUM(16+length(state)+COALESCE(length(CAST(app AS BLOB)),0)) AS bytes, SUM(end<?) AS older,
+    SUM(CASE WHEN end<? THEN 16+length(state)+COALESCE(length(CAST(app AS BLOB)),0) ELSE 0 END) AS olderBytes
+    FROM activity`).get(cutoff, cutoff);
+  if (activity.count) readings.push(activity);
+  return readings;
+}
+
 function createActivityWriter(db, intervalMs = 5000) {
   const insert = db.prepare(`INSERT INTO activity VALUES (?, ?, ?, ?) ON CONFLICT(start) DO UPDATE SET end=excluded.end
     WHERE activity.state=excluded.state AND activity.app IS excluded.app`);
@@ -117,4 +131,4 @@ function prune(db, now) {
   }
 }
 
-module.exports = { DAY, FLAGS, telemetryPath, recorderPipe, openTelemetry, observation, latest, readObservations, readActivity, createActivityWriter, prune };
+module.exports = { DAY, FLAGS, telemetryPath, recorderPipe, openTelemetry, observation, latest, readObservations, readActivity, recordingInventory, createActivityWriter, prune };

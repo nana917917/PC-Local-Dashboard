@@ -38,6 +38,21 @@ export function createSettingsView(state, helpers) {
     } catch (error) { if (error.name !== 'AbortError') host.textContent = error.message; }
   }
   byId('refreshRecordingStatus').addEventListener('click', loadRecordingStatus);
+  byId('recordingPreview').addEventListener('click', async () => {
+    const days = byId('recordingPreviewDays');
+    if (!days.reportValidity()) return;
+    const target = byId('recordingInventory');
+    target.textContent = '確認しています…';
+    try {
+      const { cutoff, rows } = await getJson('/api/recording-inventory', { days: days.value });
+      const names = Object.fromEntries([...Object.values(RECORDING_FIELDS), ['usageDaily', '日次集計']]);
+      const contents = rows.map((row) => `<tr><th scope="row">${escapeHtml(names[row.kind] || row.kind)}</th>
+        <td>${integer(row.count)}件 / ${bytes(row.bytes)}</td><td>${integer(row.older)}件 / ${bytes(row.olderBytes)}</td></tr>`).join('');
+      target.innerHTML = contents ? `<p>${dateTime(cutoff, { short: true })} より前を確認しました。サイズは記録内容の概算です。</p>
+        <div class="table-wrap"><table><thead><tr><th>記録</th><th>すべて</th><th>対象期間</th></tr></thead><tbody>${contents}</tbody></table></div>`
+        : '追加記録はまだありません。';
+    } catch (error) { if (error.name !== 'AbortError') target.textContent = '記録の内訳を取得できませんでした。'; }
+  });
   byId('restartRecording').addEventListener('click', async () => {
     try {
       const result = await postJson('/api/recording/start', {});

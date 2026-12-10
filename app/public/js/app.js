@@ -136,7 +136,7 @@ async function loadSummary() {
   if (document.hidden || Date.now() < state.retryAfter) return;
   const token = state.loadToken;
   try {
-    const params = { range: 'today', light: 1, home: 1 };
+    const params = { range: 'today', light: 1, home: 1, primary: 1 };
     const data = await getJson('/api/summary', params);
     if (token !== state.loadToken) return;
     state.summary = data;
@@ -145,6 +145,27 @@ async function loadSummary() {
     state.firstSummaryLoaded = true;
   } catch (error) {
     connectionError(error);
+  }
+}
+
+async function loadHomeCategory(token) {
+  if (token !== state.loadToken) return;
+  if (!state.access?.canWrite) { homeView.renderCategory(null); return; }
+  try {
+    const data = await getJson('/api/summary', { range: 'today', light: 1, home: 1, category: 1 });
+    if (token === state.loadToken) homeView.renderCategory(data.applicationCategories?.[0]);
+  } catch (error) {
+    if (token === state.loadToken && error.name !== 'AbortError') homeView.renderCategory(null, true);
+  }
+}
+
+async function loadHomeMonth(token = state.loadToken) {
+  if (token !== state.loadToken || state.view !== 'home') return;
+  try {
+    const data = await getJson('/api/summary', { range: 'today', light: 1, home: 1, month: 1 });
+    if (token === state.loadToken) homeView.renderMonth(data.quickStats);
+  } catch (error) {
+    if (token === state.loadToken && error.name !== 'AbortError') homeView.renderMonth(null);
   }
 }
 
@@ -236,14 +257,24 @@ function selectView(view) {
     const token = state.loadToken;
     getJson('/api/realtime', { current: 1 }).then(({ current }) => {
       if (token === state.loadToken) homeView.renderCurrent(current);
-    }).catch(() => {}).then(() => token === state.loadToken && loadSummary()).finally(() => {
-      if (token === state.loadToken) { loadRealtime(); loadSystem(); loadActivity(); }
+    }).catch(() => {}).then(async () => {
+      if (token !== state.loadToken) return;
+      await Promise.all([loadSummary(), loadRealtime()]);
+      if (token !== state.loadToken) return;
+      loadSystem();
+      await loadHomeMonth(token);
+      if (token !== state.loadToken) return;
+      loadActivity();
+      loadHomeCategory(token);
     });
   }
   if (view === 'history') loadHistory();
   if (view === 'sessions') loadSessions();
   if (view === 'sessions') loadActivity();
-  if (view === 'sessions' || view === 'home') state.timers.activity = setInterval(loadActivity, 120000);
+  if (view === 'sessions' || view === 'home') state.timers.activity = setInterval(() => {
+    loadActivity();
+    if (state.view === 'home' && !document.hidden) { loadHomeMonth(); loadHomeCategory(state.loadToken); }
+  }, 120000);
   if (view === 'home') state.timers.system = setInterval(loadSystem, 5000);
   if (view === 'system') { loadSystem(); state.timers.system = setInterval(loadSystem, 5000); }
   if (view === 'analysis') analysisView.open();

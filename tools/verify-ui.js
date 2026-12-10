@@ -31,10 +31,12 @@ db.close();
 if (!baseline) {
   const mock = openTelemetry(path.join(path.dirname(fixture.configPath), 'telemetry.db'), true);
   const state = mock.prepare('INSERT INTO activity VALUES (?, ?, ?, ?)');
-  state.run(first - 38 * 60000, first - 27 * 60000, 'active', 'example-editor.exe');
-  state.run(first - 27 * 60000, first - 12 * 60000, 'away', null);
-  state.run(first - 12 * 60000, first - 7 * 60000, 'locked', null);
-  state.run(first - 7 * 60000, first - 2000, 'active', 'terraria.exe');
+  const today = new Date(first).setHours(0, 0, 0, 0);
+  const spanMinutes = Math.max(1000, Math.min(60000, Math.floor((first - today) / 40)));
+  state.run(first - 38 * spanMinutes, first - 27 * spanMinutes, 'active', 'example-editor.exe');
+  state.run(first - 27 * spanMinutes, first - 12 * spanMinutes, 'away', null);
+  state.run(first - 12 * spanMinutes, first - 7 * spanMinutes, 'locked', null);
+  state.run(first - 7 * spanMinutes, first - 500, 'active', 'terraria.exe');
   for (let n = 30; n >= 1; n -= 2) {
     observation(mock, 'sensors', first - n * 60000, { cpuTemp: 50 + (n % 7), gpuTemp: 42 + (n % 11), cpuClock: 3100 + n * 20, gpuClock: 1210 + n * 30 });
     observation(mock, 'wifi', first - n * 60000, { connected: n !== 20, bandGHz: 5, signalPercent: 88 - (n % 16), receiveMbps: 720, sendMbps: 480 });
@@ -208,6 +210,9 @@ async function main() {
   await page.locator('#settingsButton').click();
   await page.locator('[data-settings-view="recording"]').click();
   assert.equal(await page.locator('#activityTracking').isChecked(), false);
+  await page.getByText('記録の内訳', { exact: true }).click();
+  await page.locator('#recordingPreview').click();
+  await page.locator('#recordingInventory table').waitFor();
   await page.screenshot({ path: path.join(dir, 'desktop-recording.png'), fullPage: true });
   await page.locator('#closeSettings').click();
   report.checks.push('shared chart cursor and on-demand Windows events');

@@ -117,10 +117,14 @@ describe('リバースプロキシ用の読取専用入口', () => {
       try {
         observation(db, 'wifi', Date.now(), { connected: true });
         const snapshot = await request(port, '/api/backup/telemetry');
+        const inventory = await request(port, '/api/recording-inventory?days=30');
         assert.equal(snapshot.statusCode, 200);
         assert.match(snapshot.body, /^SQLite format 3/);
+        assert.equal(inventory.statusCode, 200);
+        assert.equal(JSON.parse(inventory.body).rows.find((row) => row.kind === 'wifi').older, 0);
         assert.equal((await request(port, '/api/backup/telemetry', { noAuth: true })).statusCode, 403);
         assert.equal((await request(reader, '/api/backup/telemetry')).statusCode, 403);
+        assert.equal((await request(reader, '/api/recording-inventory')).statusCode, 403);
       } finally { db.close(); }
     });
   });
@@ -271,9 +275,14 @@ describe('今日（欠損あり・前日あり）', () => {
         assert.equal(bucket.averageWatts, null);
       }
       assert.ok(table.totals.missingSeconds > 0, '欠損時間を合計に含める');
-      // 5分以上の空白はギャップとして返す（日付直後の短い検証では別シナリオで確認する）
-      assert.equal(table.comparison.status, 'ok');
-      assert.ok(typeof table.comparison.percentCost === 'number');
+      // 日付直後は同じ欠損で記録率が低くなり、比較を見送る。
+      if (table.totals.coveragePercent < 80) {
+        assert.equal(table.comparison.status, 'insufficient-current-data');
+        assert.equal(table.comparison.comparable, false);
+      } else {
+        assert.equal(table.comparison.status, 'ok');
+        assert.ok(typeof table.comparison.percentCost === 'number');
+      }
       const granularity = await history(port, 'range=7d');
       assert.equal(granularity.granularity, 'hour', '7日は時間単位');
       const daily = await history(port, 'range=30d');
